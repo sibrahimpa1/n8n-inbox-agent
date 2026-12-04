@@ -35,6 +35,8 @@ Each workflow is written once as a spec in `workflow/library.py` and exported to
 
 Every export is checked before it ships: one trigger, every node reachable, every outside call retries three times and has an error path into the error queue, credentials referenced by name only, and no keys or tokens in the file. CI fails if an export is out of date.
 
+![The workflow library: steps, exports and checks](docs/screenshots/library.png)
+
 ## The run API
 
 `harness/service.py` and `harness/api.py` (FastAPI): `POST /api/validate/{flow}` for an HTTP step in any tool, `POST /api/runs/{flow}` to run the whole workflow, and the error queue with retry and drop. Runs are background jobs keyed by the trigger's idempotency key, outside calls are idempotent on run and step, people and the tools' service accounts have roles, and every action goes into a hash-chained audit log. Storage is SQLite (Postgres-ready); integrations sit behind adapters with mocks for the demo.
@@ -43,6 +45,8 @@ Every export is checked before it ships: one trigger, every node reachable, ever
 docker compose up     # http://localhost:8000/docs
 curl -X POST localhost:8000/api/validate/lead-capture -H 'X-User: make' -H 'content-type: application/json' -d '{"email":"a@mailinator.com","consent":true}'
 ```
+
+![The run API: runs from n8n, Make and Zapier, with what the rules found](docs/screenshots/runs.png)
 
 ## Model drafts, code decides
 
