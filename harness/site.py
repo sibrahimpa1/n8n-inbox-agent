@@ -5,9 +5,30 @@ import json
 from pathlib import Path
 
 from . import evals
+from workflow import library
+
 from .replay import DEFAULT_FAILURES, ROOT, load
 
 WEB = ROOT / "web"
+
+
+def runs_payload():
+    """A recorded morning of the run API, plus a tamper drill on a copy of its audit log."""
+    from .platform.audit import Audit
+    from .platform.logs import RECENT
+    from .platform.store import Store
+    from .service import PERMISSIONS, demo_run
+
+    RECENT.clear()
+    svc = demo_run()
+    snap = svc.snapshot()
+    copy = Store()
+    svc.s.db.backup(copy.db)
+    copy.x("UPDATE audit SET detail='{\"edited\": \"later\"}' WHERE seq=?", (4,))
+    snap["tamper"] = {"edited": 4, **Audit(copy).verify()}
+    snap["perms"] = PERMISSIONS
+    snap["logs"] = [{k: v for k, v in r.items() if k != "ts"} for r in RECENT if r.get("logger") in ("jobs", "runs")][-60:]
+    return snap
 
 
 def payload():
@@ -26,6 +47,8 @@ def payload():
                                                     "creds": list((n.get("credentials") or {}).keys())} for n in wf["nodes"]],
                      "connections": wf["connections"]},
         "evals": ev,
+        "library": library.catalog(),
+        "runs": runs_payload(),
     }
 
 
@@ -36,6 +59,7 @@ def build(out=ROOT / "site" / "index.html"):
                 .replace("/*DATA*/", "window.MAILROOM = " + data + ";")
                 .replace("/*CORE*/", (ROOT / "src" / "core.js").read_text())
                 .replace("/*PIPELINE*/", (ROOT / "src" / "pipeline.js").read_text())
+                .replace("/*LIBRARY*/", (WEB / "library.js").read_text())
                 .replace("/*APP*/", (WEB / "app.js").read_text()))
     Path(out).write_text(html)
     return str(Path(out).relative_to(ROOT))

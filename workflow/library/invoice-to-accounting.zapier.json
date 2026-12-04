@@ -1,0 +1,61 @@
+{
+ "zap": "Supplier invoice email to a QuickBooks bill",
+ "steps": [
+  {
+   "step": 1,
+   "app": "Gmail",
+   "action": "New email with PDF at ap@",
+   "operation": "label:invoices"
+  },
+  {
+   "step": 2,
+   "app": "Anthropic (Claude)",
+   "action": "Claude reads the invoice",
+   "operation": "messages (JSON schema)",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/invoice-to-accounting"
+  },
+  {
+   "step": 3,
+   "app": "Webhooks by Zapier",
+   "action": "POST",
+   "operation": "invoice-to-accounting",
+   "url": "{{RUN_API_URL}}/api/validate/invoice-to-accounting",
+   "note": "Webhooks by Zapier, POST, payload type JSON, pass every field",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/invoice-to-accounting"
+  },
+  {
+   "step": 4,
+   "app": "Paths by Zapier",
+   "action": "Route",
+   "operation": "route",
+   "paths": [
+    "post",
+    "review",
+    "hold",
+    "skip"
+   ],
+   "note": "Paths by Zapier, one path per route from the previous step"
+  },
+  {
+   "step": 5,
+   "app": "QuickBooks Online",
+   "action": "Create bill",
+   "operation": "bill.create",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/invoice-to-accounting"
+  },
+  {
+   "step": 6,
+   "app": "Google Sheets",
+   "action": "Add to AP review sheet",
+   "operation": "row.append",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/invoice-to-accounting"
+  },
+  {
+   "step": 7,
+   "app": "Slack",
+   "action": "Tell #ap-review why",
+   "operation": "message.post",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/invoice-to-accounting"
+  }
+ ]
+}

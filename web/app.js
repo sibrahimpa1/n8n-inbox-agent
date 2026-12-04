@@ -52,6 +52,7 @@
     if (as && USERS[as]) S.as = as;
     var p = (h || "inbox").split("/");
     S.route = p[0];
+    S.arg = p[1];
     if (p[0] === "inbox") { S.folder = p[1] || S.folder || "all"; S.mail = S.mail && inFolder(byId(S.mail), S.folder) ? S.mail : null; }
     if (p[0] === "mail") { S.route = "inbox"; S.mail = p[1]; if (!inFolder(byId(p[1]), S.folder)) S.folder = "all"; }
     if (p[0] === "node") { S.route = "workflow"; S.node = p.slice(1).join("/"); }
@@ -64,7 +65,7 @@
     var awaiting = R.filter(function (r) { return r.draft && S.drafts[r.id].state === "awaiting approval"; }).length;
     var review = R.filter(function (r) { return r.route === "review" && !S.resolved[r.id]; }).length;
     var errs = R.filter(function (r) { return r.route === "error"; }).length;
-    var tabs = [["inbox", "Inbox"], ["approvals", "Approvals", awaiting], ["review", "Review", review], ["workflow", "Workflow"], ["sheets", "Sheets"], ["errors", "Errors", errs], ["evals", "Evals"], ["settings", "Settings"]];
+    var tabs = [["inbox", "Inbox"], ["approvals", "Approvals", awaiting], ["review", "Review", review], ["workflow", "Workflow"], ["sheets", "Sheets"], ["errors", "Errors", errs], ["library", "Library"], ["runs", "Run API"], ["evals", "Evals"], ["settings", "Settings"]];
     return '<header class="top"><div class="brand"><span class="stamp">@</span><div>Mailroom<small>' + esc(W0.inbox) + " · n8n + Claude</small></div></div><nav class=\"tabs\">" +
       tabs.map(function (t) { return '<a href="#' + t[0] + '" class="' + (S.route === t[0] ? "on" : "") + '">' + t[1] + (t[2] ? '<span class="n">' + t[2] + "</span>" : "") + "</a>"; }).join("") +
       '</nav><div class="who"><label for="as" class="sr">Signed in as</label><select id="as">' + Object.keys(USERS).map(function (u) {
@@ -307,8 +308,11 @@
     return h + "</div>";
   }
 
+  var LIBV = window.MailroomLibrary.make(window.MAILROOM, { esc: esc, toast: toast, render: function () { render(); },
+    user: function () { return Object.assign({ key: S.as }, USERS[S.as]); } });
   function render() {
-    var views = { inbox: inbox, approvals: approvals, review: review, workflow: workflow, sheets: sheets, errors: errors, evals: evals, settings: settings };
+    var views = { inbox: inbox, approvals: approvals, review: review, workflow: workflow, sheets: sheets, errors: errors, evals: evals, settings: settings,
+      library: function () { return LIBV.library(S.arg); }, runs: function () { return LIBV.runs(S.arg); } };
     $("#app").innerHTML = topbar() + (views[S.route] || inbox)();
     var ta = $("#draft-text");
     if (ta) ta.addEventListener("input", function () { var d = S.drafts[S.mail]; d.text = ta.value; d.edited = true; });

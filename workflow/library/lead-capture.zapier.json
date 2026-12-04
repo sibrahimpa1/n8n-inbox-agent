@@ -1,0 +1,59 @@
+{
+ "zap": "Website lead to HubSpot, scored and routed",
+ "steps": [
+  {
+   "step": 1,
+   "app": "Webhooks by Zapier",
+   "action": "Quote form submitted",
+   "operation": "POST /lead"
+  },
+  {
+   "step": 2,
+   "app": "Webhooks by Zapier",
+   "action": "POST",
+   "operation": "lead-capture",
+   "url": "{{RUN_API_URL}}/api/validate/lead-capture",
+   "note": "Webhooks by Zapier, POST, payload type JSON, pass every field",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/lead-capture"
+  },
+  {
+   "step": 3,
+   "app": "Paths by Zapier",
+   "action": "Route",
+   "operation": "route",
+   "paths": [
+    "sales_alert",
+    "nurture",
+    "reject"
+   ],
+   "note": "Paths by Zapier, one path per route from the previous step"
+  },
+  {
+   "step": 4,
+   "app": "HubSpot",
+   "action": "Upsert contact by email",
+   "operation": "contact.upsert",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/lead-capture"
+  },
+  {
+   "step": 5,
+   "app": "Slack",
+   "action": "Alert #sales with the score",
+   "operation": "message.post",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/lead-capture"
+  },
+  {
+   "step": 6,
+   "app": "HubSpot",
+   "action": "Add to nurture list",
+   "operation": "list.add",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/lead-capture"
+  },
+  {
+   "step": 7,
+   "app": "Webhooks by Zapier",
+   "action": "Answer the form",
+   "operation": "200 / 422"
+  }
+ ]
+}

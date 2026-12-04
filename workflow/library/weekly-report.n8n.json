@@ -1,0 +1,269 @@
+{
+ "name": "Monday KPI report with a checked summary",
+ "nodes": [
+  {
+   "id": "weekly-report-cron",
+   "name": "Monday 08:00",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    300
+   ],
+   "parameters": {
+    "operation": "0 8 * * 1"
+   }
+  },
+  {
+   "id": "weekly-report-orders",
+   "name": "Read the week's orders",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 1,
+   "position": [
+    260,
+    300
+   ],
+   "parameters": {
+    "operation": "rows.read"
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "GOOGLESHEETSOAUTH2API",
+     "name": "Sheets (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "weekly-report-leads",
+   "name": "Count new leads and tickets",
+   "type": "n8n-nodes-base.hubspot",
+   "typeVersion": 1,
+   "position": [
+    520,
+    300
+   ],
+   "parameters": {
+    "operation": "search"
+   },
+   "credentials": {
+    "hubspotAppToken": {
+     "id": "HUBSPOTAPPTOKEN",
+     "name": "Hubspot (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "weekly-report-write",
+   "name": "Claude drafts the summary",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    780,
+    300
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "https://api.anthropic.com/v1/messages",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 1000, messages: [{ role: 'user', content: $json.text }] }) }}"
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "HTTPHEADERAUTH",
+     "name": "Claude (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "weekly-report-validate",
+   "name": "Check every number",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    1040,
+    300
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.RUN_API_URL }}/api/validate/weekly-report",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify($json) }}",
+    "options": {
+     "timeout": 15000
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "weekly-report-post",
+   "name": "Post to #management",
+   "type": "n8n-nodes-base.slack",
+   "typeVersion": 1,
+   "position": [
+    1300,
+    300
+   ],
+   "parameters": {
+    "operation": "message.post"
+   },
+   "credentials": {
+    "slackOAuth2Api": {
+     "id": "SLACKOAUTH2API",
+     "name": "Slack (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "weekly-report-error-queue",
+   "name": "Error queue",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    1560,
+    700
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.RUN_API_URL }}/api/errors/weekly-report",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ node: $prevNode.name, error: $json.error, item: $json }) }}"
+   }
+  }
+ ],
+ "connections": {
+  "Monday 08:00": {
+   "main": [
+    [
+     {
+      "node": "Read the week's orders",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read the week's orders": {
+   "main": [
+    [
+     {
+      "node": "Count new leads and tickets",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Count new leads and tickets": {
+   "main": [
+    [
+     {
+      "node": "Claude drafts the summary",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claude drafts the summary": {
+   "main": [
+    [
+     {
+      "node": "Check every number",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Check every number": {
+   "main": [
+    [
+     {
+      "node": "Post to #management",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Post to #management": {
+   "main": [
+    [],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataErrorExecution": "all",
+  "errorWorkflow": "error-queue"
+ },
+ "meta": {
+  "templateId": "weekly-report",
+  "generatedBy": "workflow/library.py"
+ },
+ "tags": [
+  {
+   "name": "Reporting"
+  }
+ ]
+}

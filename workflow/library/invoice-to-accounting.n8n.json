@@ -1,0 +1,364 @@
+{
+ "name": "Supplier invoice email to a QuickBooks bill",
+ "nodes": [
+  {
+   "id": "invoice-to-accounting-mail",
+   "name": "New email with PDF at ap@",
+   "type": "n8n-nodes-base.gmailTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    300
+   ],
+   "parameters": {
+    "operation": "label:invoices"
+   },
+   "credentials": {
+    "gmailOAuth2": {
+     "id": "GMAILOAUTH2",
+     "name": "Gmail (set in n8n)"
+    }
+   }
+  },
+  {
+   "id": "invoice-to-accounting-read",
+   "name": "Claude reads the invoice",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    260,
+    300
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "https://api.anthropic.com/v1/messages",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 1000, messages: [{ role: 'user', content: $json.text }] }) }}"
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "HTTPHEADERAUTH",
+     "name": "Claude (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "invoice-to-accounting-validate",
+   "name": "Check vendor, totals, duplicates, bank",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    520,
+    300
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.RUN_API_URL }}/api/validate/invoice-to-accounting",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify($json) }}",
+    "options": {
+     "timeout": 15000
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "invoice-to-accounting-route",
+   "name": "Route",
+   "type": "n8n-nodes-base.switch",
+   "typeVersion": 1,
+   "position": [
+    780,
+    300
+   ],
+   "parameters": {
+    "mode": "rules",
+    "rules": {
+     "values": [
+      {
+       "conditions": {
+        "conditions": [
+         {
+          "leftValue": "={{ $json.route }}",
+          "rightValue": "post",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "outputKey": "post"
+      },
+      {
+       "conditions": {
+        "conditions": [
+         {
+          "leftValue": "={{ $json.route }}",
+          "rightValue": "review",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "outputKey": "review"
+      },
+      {
+       "conditions": {
+        "conditions": [
+         {
+          "leftValue": "={{ $json.route }}",
+          "rightValue": "hold",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "outputKey": "hold"
+      },
+      {
+       "conditions": {
+        "conditions": [
+         {
+          "leftValue": "={{ $json.route }}",
+          "rightValue": "skip",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "outputKey": "skip"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "invoice-to-accounting-bill",
+   "name": "Create bill",
+   "type": "n8n-nodes-base.quickbooks",
+   "typeVersion": 1,
+   "position": [
+    1040,
+    300
+   ],
+   "parameters": {
+    "operation": "bill.create"
+   },
+   "credentials": {
+    "quickBooksOAuth2Api": {
+     "id": "QUICKBOOKSOAUTH2API",
+     "name": "Quickbooks (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "invoice-to-accounting-review",
+   "name": "Add to AP review sheet",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 1,
+   "position": [
+    1040,
+    480
+   ],
+   "parameters": {
+    "operation": "row.append"
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "GOOGLESHEETSOAUTH2API",
+     "name": "Sheets (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "invoice-to-accounting-warn",
+   "name": "Tell #ap-review why",
+   "type": "n8n-nodes-base.slack",
+   "typeVersion": 1,
+   "position": [
+    1300,
+    300
+   ],
+   "parameters": {
+    "operation": "message.post"
+   },
+   "credentials": {
+    "slackOAuth2Api": {
+     "id": "SLACKOAUTH2API",
+     "name": "Slack (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "invoice-to-accounting-error-queue",
+   "name": "Error queue",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    1560,
+    700
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.RUN_API_URL }}/api/errors/invoice-to-accounting",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ node: $prevNode.name, error: $json.error, item: $json }) }}"
+   }
+  }
+ ],
+ "connections": {
+  "New email with PDF at ap@": {
+   "main": [
+    [
+     {
+      "node": "Claude reads the invoice",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claude reads the invoice": {
+   "main": [
+    [
+     {
+      "node": "Check vendor, totals, duplicates, bank",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Check vendor, totals, duplicates, bank": {
+   "main": [
+    [
+     {
+      "node": "Route",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Route": {
+   "main": [
+    [
+     {
+      "node": "Create bill",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Add to AP review sheet",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Add to AP review sheet": {
+   "main": [
+    [
+     {
+      "node": "Tell #ap-review why",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Create bill": {
+   "main": [
+    [],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Tell #ap-review why": {
+   "main": [
+    [],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataErrorExecution": "all",
+  "errorWorkflow": "error-queue"
+ },
+ "meta": {
+  "templateId": "invoice-to-accounting",
+  "generatedBy": "workflow/library.py"
+ },
+ "tags": [
+  {
+   "name": "Finance"
+  }
+ ]
+}

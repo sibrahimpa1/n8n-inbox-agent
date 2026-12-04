@@ -1,0 +1,48 @@
+{
+ "zap": "Monday KPI report with a checked summary",
+ "steps": [
+  {
+   "step": 1,
+   "app": "Schedule by Zapier",
+   "action": "Monday 08:00",
+   "operation": "0 8 * * 1"
+  },
+  {
+   "step": 2,
+   "app": "Google Sheets",
+   "action": "Read the week's orders",
+   "operation": "rows.read",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/weekly-report"
+  },
+  {
+   "step": 3,
+   "app": "HubSpot",
+   "action": "Count new leads and tickets",
+   "operation": "search",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/weekly-report"
+  },
+  {
+   "step": 4,
+   "app": "Anthropic (Claude)",
+   "action": "Claude drafts the summary",
+   "operation": "messages",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/weekly-report"
+  },
+  {
+   "step": 5,
+   "app": "Webhooks by Zapier",
+   "action": "POST",
+   "operation": "weekly-report",
+   "url": "{{RUN_API_URL}}/api/validate/weekly-report",
+   "note": "Webhooks by Zapier, POST, payload type JSON, pass every field",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/weekly-report"
+  },
+  {
+   "step": 6,
+   "app": "Slack",
+   "action": "Post to #management",
+   "operation": "message.post",
+   "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/weekly-report"
+  }
+ ]
+}

@@ -1,10 +1,10 @@
-# Mailroom: a shared-inbox agent for n8n
+# Mailroom: workflow automation with n8n, Make and Zapier, with shared rules and a run API
 
-This is an n8n workflow you can import, for a shared inbox like orders@. Claude reads every email: purchase orders and their PDFs, quote requests, complaints, "where is my order" and supplier invoices. It extracts the fields, and code checks them against the price list, the PO total, known customers and the Orders sheet. The workflow then writes to Google Sheets, HubSpot or the helpdesk. Every reply is saved as a Gmail draft for a person to approve; there is no send node. Lookalike senders, bank-detail changes, prices that don't match and anything Claude is unsure about go to a person. Every external call retries, and whatever still fails lands in an error queue instead of disappearing.
+A library of importable workflows for n8n, Make and Zapier, one set of validation rules they all call, and a run API with retries, idempotency and an error queue. The lead workflow is an n8n agent for a shared inbox like orders@. Claude reads every email: purchase orders and their PDFs, quote requests, complaints, "where is my order" and supplier invoices. It extracts the fields, and code checks them against the price list, the PO total, known customers and the Orders sheet. The workflow then writes to Google Sheets, HubSpot or the helpdesk. Every reply is saved as a Gmail draft for a person to approve; there is no send node. Lookalike senders, bank-detail changes, prices that don't match and anything Claude is unsure about go to a person. Every external call retries, and whatever still fails lands in an error queue instead of disappearing.
 
 **Live demo: https://sibrahimpa1.github.io/n8n-inbox-agent/**
 
-The demo replays a morning of 24 emails to a made-up dental supply distributor. You can sign in as an agent or as the operations lead, approve drafts, settle the review queue, retry the error, and change the settings to watch the inbox re-run.
+The demo replays a morning of 24 emails to a made-up dental supply distributor, shows the workflow library with its n8n, Make and Zapier exports, and a recorded morning of the run API. You can sign in as an agent or as the operations lead, approve drafts, settle the review queue, retry the error, and change the settings to watch the inbox re-run.
 
 ![Inbox with the path each email took through the workflow](docs/screenshots/inbox.png)
 
@@ -21,6 +21,28 @@ The demo replays a morning of 24 emails to a made-up dental supply distributor. 
 | Lookalike domain, bank-detail change | Held for a person and flagged as possible phishing. They can never be approved in the workflow. |
 
 Card numbers (Luhn-checked) and IBANs are removed before the model or any sheet sees the text.
+
+## The workflow library
+
+Each workflow is written once as a spec in `workflow/library.py` and exported to `workflow/library/`: an n8n workflow to import, a Make scenario blueprint and the Zapier step list (Zapier has no import format). The steps that decide something call the shared rules in `workflow/rules.py` through the run API, so a lead, an invoice or an order is judged the same way in every tool.
+
+| Workflow | What the rules decide |
+|---|---|
+| Website lead to HubSpot | Clean email and phone (E.164), refuse throwaway addresses and leads without consent, score with reasons; hot leads alert sales, the rest join nurture. Upsert by email, so a form sent twice is one contact. |
+| Supplier invoice to a QuickBooks bill | Known vendor, lines add up, invoice number is new, due after the invoice date, bank account unchanged. A changed account is held as possible fraud. The invoice number is the idempotency key. |
+| Shopify orders to the Orders sheet | Known SKUs, enough stock, reorder points; low stock alerts purchasing. Keyed by order id. |
+| Monday KPI report | KPIs computed by code; any number in Claude's summary that isn't a KPI drops the summary for a template. |
+
+Every export is checked before it ships: one trigger, every node reachable, every outside call retries three times and has an error path into the error queue, credentials referenced by name only, and no keys or tokens in the file. CI fails if an export is out of date.
+
+## The run API
+
+`harness/service.py` and `harness/api.py` (FastAPI): `POST /api/validate/{flow}` for an HTTP step in any tool, `POST /api/runs/{flow}` to run the whole workflow, and the error queue with retry and drop. Runs are background jobs keyed by the trigger's idempotency key, outside calls are idempotent on run and step, people and the tools' service accounts have roles, and every action goes into a hash-chained audit log. Storage is SQLite (Postgres-ready); integrations sit behind adapters with mocks for the demo.
+
+```bash
+docker compose up     # http://localhost:8000/docs
+curl -X POST localhost:8000/api/validate/lead-capture -H 'X-User: make' -H 'content-type: application/json' -d '{"email":"a@mailinator.com","consent":true}'
+```
 
 ## Model drafts, code decides
 

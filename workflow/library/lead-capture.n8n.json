@@ -1,0 +1,312 @@
+{
+ "name": "Website lead to HubSpot, scored and routed",
+ "nodes": [
+  {
+   "id": "lead-capture-form",
+   "name": "Quote form submitted",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 1,
+   "position": [
+    0,
+    300
+   ],
+   "parameters": {
+    "operation": "POST /lead"
+   }
+  },
+  {
+   "id": "lead-capture-validate",
+   "name": "Validate and score",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    260,
+    300
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.RUN_API_URL }}/api/validate/lead-capture",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify($json) }}",
+    "options": {
+     "timeout": 15000
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "lead-capture-route",
+   "name": "Route",
+   "type": "n8n-nodes-base.switch",
+   "typeVersion": 1,
+   "position": [
+    520,
+    300
+   ],
+   "parameters": {
+    "mode": "rules",
+    "rules": {
+     "values": [
+      {
+       "conditions": {
+        "conditions": [
+         {
+          "leftValue": "={{ $json.route }}",
+          "rightValue": "sales_alert",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "outputKey": "sales_alert"
+      },
+      {
+       "conditions": {
+        "conditions": [
+         {
+          "leftValue": "={{ $json.route }}",
+          "rightValue": "nurture",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "outputKey": "nurture"
+      },
+      {
+       "conditions": {
+        "conditions": [
+         {
+          "leftValue": "={{ $json.route }}",
+          "rightValue": "reject",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "outputKey": "reject"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "lead-capture-upsert",
+   "name": "Upsert contact by email",
+   "type": "n8n-nodes-base.hubspot",
+   "typeVersion": 1,
+   "position": [
+    780,
+    300
+   ],
+   "parameters": {
+    "operation": "contact.upsert"
+   },
+   "credentials": {
+    "hubspotAppToken": {
+     "id": "HUBSPOTAPPTOKEN",
+     "name": "Hubspot (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "lead-capture-alert",
+   "name": "Alert #sales with the score",
+   "type": "n8n-nodes-base.slack",
+   "typeVersion": 1,
+   "position": [
+    1040,
+    300
+   ],
+   "parameters": {
+    "operation": "message.post"
+   },
+   "credentials": {
+    "slackOAuth2Api": {
+     "id": "SLACKOAUTH2API",
+     "name": "Slack (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "lead-capture-nurture",
+   "name": "Add to nurture list",
+   "type": "n8n-nodes-base.hubspot",
+   "typeVersion": 1,
+   "position": [
+    1040,
+    480
+   ],
+   "parameters": {
+    "operation": "list.add"
+   },
+   "credentials": {
+    "hubspotAppToken": {
+     "id": "HUBSPOTAPPTOKEN",
+     "name": "Hubspot (set in n8n)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "lead-capture-reply",
+   "name": "Answer the form",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1,
+   "position": [
+    780,
+    480
+   ],
+   "parameters": {
+    "operation": "200 / 422"
+   }
+  },
+  {
+   "id": "lead-capture-error-queue",
+   "name": "Error queue",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 1,
+   "position": [
+    1300,
+    700
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.RUN_API_URL }}/api/errors/lead-capture",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ node: $prevNode.name, error: $json.error, item: $json }) }}"
+   }
+  }
+ ],
+ "connections": {
+  "Quote form submitted": {
+   "main": [
+    [
+     {
+      "node": "Validate and score",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Validate and score": {
+   "main": [
+    [
+     {
+      "node": "Route",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Route": {
+   "main": [
+    [
+     {
+      "node": "Upsert contact by email",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Answer the form",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Upsert contact by email": {
+   "main": [
+    [
+     {
+      "node": "Alert #sales with the score",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Add to nurture list",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Alert #sales with the score": {
+   "main": [
+    [],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Add to nurture list": {
+   "main": [
+    [],
+    [
+     {
+      "node": "Error queue",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataErrorExecution": "all",
+  "errorWorkflow": "error-queue"
+ },
+ "meta": {
+  "templateId": "lead-capture",
+  "generatedBy": "workflow/library.py"
+ },
+ "tags": [
+  {
+   "name": "Sales and CRM"
+  }
+ ]
+}

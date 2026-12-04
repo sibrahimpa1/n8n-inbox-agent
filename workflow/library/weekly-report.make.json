@@ -1,0 +1,212 @@
+{
+ "name": "Monday KPI report with a checked summary",
+ "flow": [
+  {
+   "id": 1,
+   "module": "builtin:BasicScheduler",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 300,
+     "y": 0
+    },
+    "label": "Monday 08:00"
+   },
+   "parameters": {},
+   "mapper": {}
+  },
+  {
+   "id": 2,
+   "module": "google-sheets:addRow",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 600,
+     "y": 0
+    },
+    "label": "Read the week's orders"
+   },
+   "parameters": {
+    "__IMTCONN__": "sheets-connection"
+   },
+   "mapper": {},
+   "onerror": [
+    {
+     "id": 902,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 600,
+       "y": 200
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "module": "hubspotcrm:createUpdateContact",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 900,
+     "y": 0
+    },
+    "label": "Count new leads and tickets"
+   },
+   "parameters": {
+    "__IMTCONN__": "hubspot-connection"
+   },
+   "mapper": {},
+   "onerror": [
+    {
+     "id": 903,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 900,
+       "y": 200
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "module": "anthropic-claude:createAMessage",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 1200,
+     "y": 0
+    },
+    "label": "Claude drafts the summary"
+   },
+   "parameters": {
+    "__IMTCONN__": "claude-connection"
+   },
+   "mapper": {},
+   "onerror": [
+    {
+     "id": 904,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 1200,
+       "y": 200
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "module": "http:ActionSendData",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 1500,
+     "y": 0
+    },
+    "label": "Check every number"
+   },
+   "parameters": {
+    "__IMTCONN__": "rules-connection"
+   },
+   "mapper": {
+    "url": "{{RUN_API_URL}}/api/validate/weekly-report",
+    "method": "post",
+    "bodyType": "raw",
+    "contentType": "application/json",
+    "data": "{{toString(1.body)}}",
+    "parseResponse": true
+   },
+   "onerror": [
+    {
+     "id": 905,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 1500,
+       "y": 200
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "module": "slack:CreateMessage",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 1800,
+     "y": 0
+    },
+    "label": "Post to #management"
+   },
+   "parameters": {
+    "__IMTCONN__": "slack-connection"
+   },
+   "mapper": {},
+   "onerror": [
+    {
+     "id": 906,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 1800,
+       "y": 200
+      }
+     }
+    }
+   ]
+  }
+ ],
+ "metadata": {
+  "version": 1,
+  "scenario": {
+   "roundtrips": 1,
+   "maxErrors": 3,
+   "autoCommit": true,
+   "sequential": true,
+   "confidential": true,
+   "dlq": true
+  }
+ }
+}

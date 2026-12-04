@@ -1,2 +1,5 @@
 # The harness needs only the standard library and Node.js 18+.
 pytest>=7
+# The run API (its tests skip without these):
+fastapi<0.130
+httpx<0.29

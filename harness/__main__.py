@@ -42,6 +42,9 @@ def main(argv):
         import workflow.build as b
         b.build()
         print("wrote workflow/inbox-agent.json")
+        import workflow.library as lib
+        for f in lib.build():
+            print("wrote", f)
         return 0
     if cmd == "site":
         from . import site

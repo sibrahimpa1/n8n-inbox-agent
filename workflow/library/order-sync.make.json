@@ -1,0 +1,238 @@
+{
+ "name": "Shopify orders to the Orders sheet with low-stock alerts",
+ "flow": [
+  {
+   "id": 1,
+   "module": "shopify:watchOrders",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 300,
+     "y": 0
+    },
+    "label": "Order created"
+   },
+   "parameters": {},
+   "mapper": {}
+  },
+  {
+   "id": 2,
+   "module": "http:ActionSendData",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 600,
+     "y": 0
+    },
+    "label": "Check SKUs, stock, reorder points"
+   },
+   "parameters": {
+    "__IMTCONN__": "rules-connection"
+   },
+   "mapper": {
+    "url": "{{RUN_API_URL}}/api/validate/order-sync",
+    "method": "post",
+    "bodyType": "raw",
+    "contentType": "application/json",
+    "data": "{{toString(1.body)}}",
+    "parseResponse": true
+   },
+   "onerror": [
+    {
+     "id": 902,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 600,
+       "y": 200
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "module": "builtin:BasicRouter",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 900,
+     "y": 0
+    },
+    "label": "Route"
+   },
+   "parameters": {},
+   "mapper": {},
+   "routes": [
+    {
+     "flow": [],
+     "filter": {
+      "name": "sync",
+      "conditions": [
+       [
+        {
+         "a": "{{route}}",
+         "b": "sync",
+         "o": "text:equal"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "flow": [],
+     "filter": {
+      "name": "sync_and_alert",
+      "conditions": [
+       [
+        {
+         "a": "{{route}}",
+         "b": "sync_and_alert",
+         "o": "text:equal"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "flow": [],
+     "filter": {
+      "name": "review",
+      "conditions": [
+       [
+        {
+         "a": "{{route}}",
+         "b": "review",
+         "o": "text:equal"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "module": "google-sheets:addRow",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 1200,
+     "y": 0
+    },
+    "label": "Upsert into Orders by order id"
+   },
+   "parameters": {
+    "__IMTCONN__": "sheets-connection"
+   },
+   "mapper": {},
+   "onerror": [
+    {
+     "id": 904,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 1200,
+       "y": 200
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "module": "slack:CreateMessage",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 1500,
+     "y": 0
+    },
+    "label": "Low stock to #purchasing"
+   },
+   "parameters": {
+    "__IMTCONN__": "slack-connection"
+   },
+   "mapper": {},
+   "onerror": [
+    {
+     "id": 905,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 1500,
+       "y": 200
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "module": "slack:CreateMessage",
+   "version": 1,
+   "metadata": {
+    "designer": {
+     "x": 1800,
+     "y": 0
+    },
+    "label": "Order needs a person"
+   },
+   "parameters": {
+    "__IMTCONN__": "slack-connection"
+   },
+   "mapper": {},
+   "onerror": [
+    {
+     "id": 906,
+     "module": "builtin:Break",
+     "version": 1,
+     "parameters": {},
+     "mapper": {
+      "count": 3,
+      "retry": true,
+      "interval": 2
+     },
+     "metadata": {
+      "designer": {
+       "x": 1800,
+       "y": 200
+      }
+     }
+    }
+   ]
+  }
+ ],
+ "metadata": {
+  "version": 1,
+  "scenario": {
+   "roundtrips": 1,
+   "maxErrors": 3,
+   "autoCommit": true,
+   "sequential": true,
+   "confidential": true,
+   "dlq": true
+  }
+ }
+}
