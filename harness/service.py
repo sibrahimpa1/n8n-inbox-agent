@@ -1,18 +1,25 @@
-"""The run API behind the workflow library: n8n, Make and Zapier call it to validate, and it can run
-a whole workflow itself when a client wants the logic outside the automation tool.
+"""The run API behind the workflow library and the shared inbox: n8n, Make and Zapier call it to
+validate, it can run a whole workflow itself when a client wants the logic outside the automation
+tool, and it keeps the inbox (mail, drafts, the review queue) that people work in.
 
 A run is a background job keyed by the trigger's idempotency key (the lead's email, the invoice
 number, the Shopify order id), so a webhook delivered twice runs once. Every outside call goes
 through an adapter that is idempotent on (run, step), so a retry after a timeout never creates a
 second contact, bill or row. A run that keeps failing lands in the error queue, where an operator
-retries or drops it. Everything is recorded in a hash-chained audit log.
+retries or drops it. Everything is recorded in a hash-chained audit log. The inbox side is in
+harness/inbox.py.
 """
 from __future__ import annotations
 
+import csv
+import io
+import json
 import logging
 
 from workflow import library, rules
 
+from .inbox import InboxDesk
+from .platform.access import ApiKeys, RateLimit, WebhookLog, sign
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
@@ -27,14 +34,39 @@ PERMISSIONS = {
     "errors.manage": ["Operator"],
     "settings.edit": ["Builder"],
     "audit.read": ["Builder", "Operator", "Viewer"],
+    "mail.ingest": ["Service", "Operator"],
+    "mail.read": ["Agent", "Operator", "Builder", "Viewer"],
+    "draft.approve": ["Agent", "Operator"],
+    "draft.approve_lead": ["Operator"],
+    "review.resolve": ["Agent", "Operator"],
+    "suggestions.apply": ["Operator"],
+    "watch.run": ["Operator"],
+    "export": ["Operator", "Builder"],
+    "keys.manage": ["Builder"],
+    "webhooks.manage": ["Builder"],
 }
-USERS = {"tom": {"name": "Tom Haller", "role": "Operator"}, "mia": {"name": "Mia Kovač", "role": "Viewer"},
-         "lena": {"name": "Lena Brandt", "role": "Builder"}, "n8n": {"name": "n8n (service account)", "role": "Service"},
+USERS = {"tom": {"name": "Tom Haller", "role": "Operator"}, "mia": {"name": "Mia Kovač", "role": "Agent"},
+         "lena": {"name": "Lena Brandt", "role": "Builder"}, "ana": {"name": "Ana Ilić", "role": "Viewer"},
+         "n8n": {"name": "n8n (service account)", "role": "Service"},
          "make": {"name": "Make (service account)", "role": "Service"}, "zapier": {"name": "Zapier (service account)", "role": "Service"}}
 DEFAULT_SETTINGS = {"sales_channel": "#sales", "ap_channel": "#ap-review", "purchasing_channel": "#purchasing", "max_attempts": 4,
-                    "quickbooks_connected": True, "error_alerts": "#automation-alerts"}
+                    "quickbooks_connected": True, "error_alerts": "#automation-alerts",
+                    "service_channel": "#customer-service", "ops_channel": "#operations",
+                    "confidence_threshold": 0.75, "lead_approval_over": 500, "archive_newsletters": True,
+                    "undo_seconds": 30, "sla_minutes": 60, "cluster_min": 3, "cluster_hours": 24,
+                    "webhook_tolerance_seconds": 300, "rate_per_minute": 120, "inbox_secret": "demo-inbox-secret"}
+LIMITS = {"max_attempts": (1, 10), "lead_approval_over": (0, 100000), "undo_seconds": (0, 300), "sla_minutes": (5, 1440),
+          "cluster_min": (2, 10), "cluster_hours": (1, 168), "webhook_tolerance_seconds": (30, 3600), "rate_per_minute": (10, 10000)}
+RANGES = {"confidence_threshold": (0.5, 0.99)}
+FLAGS = ("quickbooks_connected", "archive_newsletters")
+CHANNELS = ("sales_channel", "ap_channel", "purchasing_channel", "error_alerts", "service_channel", "ops_channel")
+SECRETS = ("inbox_secret",)
+WEBHOOK_EVENTS = {"mail.routed": "an email was routed", "review.needed": "an email waits for a person", "draft.approved": "a reply was approved",
+                  "draft.sent": "a reply left Gmail", "draft.overdue": "a reply waited past the SLA", "complaints.cluster": "complaints of one kind piled up",
+                  "error.parked": "a job landed in the error queue", "run.done": "a library run finished"}
 ENV = {"hubspot": ["HUBSPOT_APP_TOKEN"], "sheets": ["GOOGLE_SERVICE_ACCOUNT_JSON"], "quickbooks": ["QBO_CLIENT_ID", "QBO_REFRESH_TOKEN", "QBO_REALM_ID"],
-       "slack": ["SLACK_BOT_TOKEN"], "claude": ["ANTHROPIC_API_KEY"], "gmail": ["GMAIL_CLIENT_ID", "GMAIL_REFRESH_TOKEN"], "shopify": ["SHOPIFY_STORE", "SHOPIFY_TOKEN"]}
+       "slack": ["SLACK_BOT_TOKEN"], "claude": ["ANTHROPIC_API_KEY"], "gmail": ["GMAIL_CLIENT_ID", "GMAIL_REFRESH_TOKEN"], "shopify": ["SHOPIFY_STORE", "SHOPIFY_TOKEN"],
+       "helpdesk": ["HELPDESK_URL", "HELPDESK_TOKEN"], "webhooks": []}
 
 
 class Idem(Mock):
@@ -42,37 +74,92 @@ class Idem(Mock):
 
     def __init__(self, name, prefix):
         super().__init__(name)
-        self.prefix, self.done = prefix, {}
+        self.prefix, self.done, self.sent = prefix, {}, []
 
     def call(self, op, **kw):
         super().call(op, **kw)
         k = kw.get("key")
         if k not in self.done:
             self.done[k] = f"{self.prefix}-{100 + len(self.done) + 1}"
+            if kw.get("text"):
+                self.sent.append({"ref": self.done[k], "channel": kw.get("channel"), "text": kw["text"]})
         return {"ref": self.done[k], "op": op}
 
 
-class Service:
-    def __init__(self, store=None):
+class Outbound(Mock):
+    """Outgoing webhooks to the team's own URLs. Mock: records each delivery; a URL can be told to fail."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.failing = {}
+
+    def call(self, op, **kw):
+        url = kw.get("url", "")
+        if self.failing.get(url):
+            self.failing[url] -= 1
+            super().call(op, **kw)
+            raise ConnectionError(f"{url} answered 503")
+        return super().call(op, **kw)
+
+
+class Service(InboxDesk):
+    def __init__(self, store=None, token=None, allow_user_header=True):
         self.s = store or Store()
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=60)
         self.roles = Roles(USERS, PERMISSIONS)
         self.adapters = {"hubspot": Idem("HubSpot CRM", "HS"), "sheets": Idem("Google Sheets", "ROW"), "quickbooks": Idem("QuickBooks Online", "BILL"),
-                         "slack": Idem("Slack", "MSG"), "claude": Mock("Claude (replayed)"), "gmail": Mock("Gmail (ap@)"), "shopify": Mock("Shopify webhooks")}
-        self.seen_invoices = set()
+                         "slack": Idem("Slack", "MSG"), "claude": Mock("Claude (replayed)"), "gmail": Idem("Gmail (orders@)", "GM"),
+                         "shopify": Mock("Shopify webhooks"), "helpdesk": Idem("Helpdesk", "TCK"), "webhooks": Outbound("Outgoing webhooks")}
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
+        self.keys = ApiKeys(self.s, self.roles, token=token)
+        self.hooks = WebhookLog(self.s)
+        self.limits = RateLimit(self.s.clock, per_minute=self.s.setting("rate_per_minute"))
+        self.allow_user_header = allow_user_header
+        self.jobs.on_dead = self._on_dead
+        self._inbox_init()
 
         @self.jobs.handler("flow.run")
         def run(p, job):
             return self._execute(p["run"])
 
+        @self.jobs.handler("slack.alert")
+        def slack(p, job):
+            return {"ts": self.adapters["slack"].call("chat.postMessage", key=p["key"], channel=p["channel"], text=p["text"])["ref"]}
+
+        @self.jobs.handler("webhook.deliver")
+        def deliver(p, job):
+            sub = self.s.x("SELECT * FROM subscriptions WHERE id=?", (p["sub"],)).fetchone()
+            if sub is None or sub["disabled_at"]:
+                raise Permanent("subscription removed")
+            body = json.dumps({"id": p["id"], "event": p["event"], "data": p["data"]}, sort_keys=True).encode()
+            t = str(int(self.s.clock()))
+            return self.adapters["webhooks"].call("post", url=sub["url"], body=body.decode(), headers={
+                "X-Mailroom-Event": p["event"], "X-Mailroom-Timestamp": t, "X-Mailroom-Signature": sign(sub["secret"], t, body)})
+
+    # ---------- roles ----------
+    def _role(self, who):
+        return self.roles.user(who)["role"]
+
+    def _deny(self, who, perm, target, why):
+        self.audit.record(who, "denied", target, {"action": perm, "why": why}, role=self._role(who))
+        raise Forbidden(why)
+
+    def _need(self, who, perm, target, why=None):
+        if not self.roles.can(who, perm):
+            u = self.roles.user(who)
+            self._deny(who, perm, target, why or f"{u['name']} ({u['role']}) can't {perm}; allowed: {', '.join(PERMISSIONS.get(perm, [])) or 'nobody'}")
+
     # ---------- validation (what n8n, Make and Zapier call) ----------
+    def _seen_invoices(self):
+        """Invoice numbers already posted: kept in the database, so a resent invoice after a restart is still a duplicate."""
+        return {r["id"] for r in self.s.list("invoices", limit=1000000)}
+
     def validate(self, who, flow, payload):
         self.roles.require(who, "run.start")
-        seen = self.seen_invoices if flow == "invoice-to-accounting" else None
+        seen = self._seen_invoices() if flow == "invoice-to-accounting" else None
         return rules.validate(flow, payload, seen)
 
     # ---------- runs ----------
@@ -80,7 +167,7 @@ class Service:
         self.roles.require(who, "run.start")
         if flow not in library.BY_ID:
             raise KeyError(flow)
-        v = rules.validate(flow, payload, self.seen_invoices if flow == "invoice-to-accounting" else None)
+        v = rules.validate(flow, payload, self._seen_invoices() if flow == "invoice-to-accounting" else None)
         key = v["key"]
         existing = self.s.get("runs", key)
         if existing:
@@ -89,7 +176,7 @@ class Service:
         run = {"id": key, "flow": flow, "via": via, "payload": payload, "validation": v, "steps": [], "route": v["route"]}
         self.s.put("runs", key, run, status="queued")
         if flow == "invoice-to-accounting" and v["route"] == "post":
-            self.seen_invoices.add(payload.get("invoice_number"))
+            self.s.put("invoices", payload.get("invoice_number"), {"id": payload.get("invoice_number"), "run": key}, status="posted")
         self.jobs.enqueue("flow.run", {"run": key, "flow": flow}, key=f"run:{key}", max_attempts=self.s.setting("max_attempts"))
         self.audit.record(who, "run.started", key, {"flow": flow, "route": v["route"], "via": via}, role=self.roles.user(who)["role"])
         return {"run": key, "duplicate": False, "route": v["route"]}
@@ -132,42 +219,158 @@ class Service:
                 self._call(run, "post", "slack", "message.post", channel="#management")
         finally:
             self.s.put("runs", key, run, status="running")
-        self.s.put("runs", key, run, status="done" if route not in ("reject", "review", "hold", "skip") else route)
+        status = "done" if route not in ("reject", "review", "hold", "skip") else route
+        self.s.put("runs", key, run, status=status)
+        self.emit("run.done", {"run": key, "flow": flow, "route": route}, key)
         return {"route": route, "steps": [s["step"] for s in run["steps"]]}
 
+    def list_runs(self, who, flow=None, status=None, q=None, limit=25, offset=0):
+        self.roles.require(who, "run.read")
+        words = [w for w in (q or "").lower().split() if w]
+
+        def where(r):
+            if flow and r["flow"] != flow:
+                return False
+            return all(w in (r["id"] + " " + r["flow"] + " " + r["route"] + " " + r["via"]).lower() for w in words)
+
+        p = self.s.page("runs", status=status, where=where, limit=max(1, min(int(limit), 100)), offset=max(0, int(offset)), newest_first=False)
+        p["items"] = [self._run_row(r) for r in p["items"]]
+        return p
+
+    def _run_row(self, r):
+        return {"id": r["id"], "flow": r["flow"], "via": r["via"], "route": r["route"], "status": r["_status"],
+                "checks": r["validation"]["checks"], "data": r["validation"]["data"], "steps": r["steps"]}
+
     def error_action(self, who, job_id, what):
-        role = self.roles.user(who)["role"]
-        try:
-            self.roles.require(who, "errors.manage")
-        except Forbidden as e:
-            self.audit.record(who, "denied", f"job:{job_id}", {"action": what, "why": str(e)}, role=role)
-            raise
+        self._need(who, "errors.manage", f"job:{job_id}")
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
         getattr(self.jobs, what)(job_id, who)
+        if what == "retry" and job["kind"] == "mail.process":
+            mid = job["payload"]["mail"]
+            r = self.s.get("mail", mid)
+            if r is not None:
+                self.s.put("mail", mid, dict({k: v for k, v in r.items() if not k.startswith("_")}, route="retrying"), status="retrying")
         return self.jobs.get(job_id)
 
     def update_setting(self, who, key, value):
         role = self.roles.user(who)["role"]
         if key == "quickbooks_connected":
-            self.roles.require(who, "errors.manage")  # reconnecting a credential is the operator's job
+            self._need(who, "errors.manage", key)  # reconnecting a credential is the operator's job
         else:
-            self.roles.require(who, "settings.edit")
+            self._need(who, "settings.edit", key)
         if key not in DEFAULT_SETTINGS:
             raise KeyError(key)
+        if key in LIMITS:
+            lo, hi = LIMITS[key]
+            if not isinstance(value, int) or isinstance(value, bool) or not lo <= value <= hi:
+                raise ValueError(f"{key} must be a whole number from {lo} to {hi}")
+        if key in RANGES:
+            lo, hi = RANGES[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
+                raise ValueError(f"{key} must be a number from {lo} to {hi}")
+        if key in FLAGS and not isinstance(value, bool):
+            raise ValueError(f"{key} is true or false")
+        if key in CHANNELS and not (isinstance(value, str) and value[:1] in "#@" and 1 < len(value) <= 80):
+            raise ValueError(f"{key} is a Slack channel (#name) or person (@name)")
+        if key in SECRETS and not (isinstance(value, str) and len(value) >= 16):
+            raise ValueError(f"{key} needs at least 16 characters")
         old = self.s.setting(key)
         self.s.set_setting(key, value)
-        self.audit.record(who, "settings.changed", key, {"old": old, "new": value}, role=role)
+        hide = key in SECRETS
+        if key == "rate_per_minute":
+            self.limits = RateLimit(self.s.clock, per_minute=value)
+        self.audit.record(who, "settings.changed", key, {"old": "(hidden)" if hide else old, "new": "(hidden)" if hide else value}, role=role)
+        return {key: "(hidden)" if hide else value}
+
+    def settings(self):
+        return {k: ("(set)" if k in SECRETS else self.s.setting(k)) for k in DEFAULT_SETTINGS}
+
+    # ---------- outgoing webhooks, keys, exports ----------
+    def subscribe(self, who, url, events):
+        self._need(who, "webhooks.manage", "webhooks")
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise ValueError("webhook URLs must use https")
+        bad = [e for e in events if e not in WEBHOOK_EVENTS]
+        if bad or not events:
+            raise ValueError(f"unknown events {bad}; choose from {list(WEBHOOK_EVENTS)}")
+        secret = "whsec_" + self.keys.token(18)
+        cur = self.s.x("INSERT INTO subscriptions (url, events, secret, created_by, created_at) VALUES (?,?,?,?,?)",
+                       (url, json.dumps(sorted(events)), secret, who, self.s.clock()))
+        self.audit.record(who, "webhook.subscribed", f"subscription:{cur.lastrowid}", {"url": url, "events": sorted(events)}, role=self._role(who))
+        return {"id": cur.lastrowid, "url": url, "events": sorted(events), "secret": secret}
+
+    def unsubscribe(self, who, sub_id):
+        self._need(who, "webhooks.manage", "webhooks")
+        if self.s.x("UPDATE subscriptions SET disabled_at=? WHERE id=? AND disabled_at IS NULL", (self.s.clock(), sub_id)).rowcount != 1:
+            raise KeyError(sub_id)
+        self.audit.record(who, "webhook.unsubscribed", f"subscription:{sub_id}", {}, role=self._role(who))
+
+    def subscriptions(self):
+        return [dict(r, events=json.loads(r["events"]), secret=r["secret"][:9] + "…") for r in self.s.x("SELECT * FROM subscriptions ORDER BY id")]
+
+    def emit(self, event, data, key):
+        for sub in self.s.x("SELECT id, events FROM subscriptions WHERE disabled_at IS NULL").fetchall():
+            if event in json.loads(sub["events"]):
+                eid = f"{event}:{key}"
+                self.jobs.enqueue("webhook.deliver", {"sub": sub["id"], "event": event, "id": eid, "data": data},
+                                  key=f"wh:{sub['id']}:{eid}", max_attempts=5)
+
+    def create_key(self, who, user, label):
+        self._need(who, "keys.manage", "keys")
+        k = self.keys.create(user, label, who)
+        self.audit.record(who, "key.created", f"key:{k['id']}", {"user": user, "label": label}, role=self._role(who))
+        return k
+
+    def revoke_key(self, who, key_id):
+        self._need(who, "keys.manage", "keys")
+        if not self.keys.revoke(key_id):
+            raise KeyError(key_id)
+        self.audit.record(who, "key.revoked", f"key:{key_id}", {}, role=self._role(who))
+
+    def export_csv(self, who, what):
+        self._need(who, "export", f"export:{what}")
+        if what == "mail":
+            rows = [{"mail": r["id"], "received": r["received"], "from": r["from"], "subject": r["subject"], "route": r["route"], "status": r["_status"],
+                     "issues": "; ".join(r["issues"]), "flags": "; ".join(r["flags"]), "resolved": (r.get("resolved") or {}).get("outcome", "")}
+                    for r in self.s.list("mail", limit=1000000)]
+        elif what == "drafts":
+            rows = [{"mail": r["id"], "to": r["draft"]["to"], "state": r["draft"]["state"], "written_by": r["draft"]["by"],
+                     "model_draft_rejected": r["draft"].get("rejected") or "", "approver": r["draft"]["approver"],
+                     "approved_by": r["draft"].get("approved_by") or ""} for r in self.s.list("mail", limit=1000000) if r.get("draft")]
+        elif what == "runs":
+            rows = [{"run": r["id"], "flow": r["flow"], "via": r["via"], "route": r["route"], "status": r["_status"],
+                     "steps": " > ".join(s["step"] for s in r["steps"])} for r in self.s.list("runs", limit=1000000)]
+        elif what == "errors":
+            rows = [{"job": j["id"], "kind": j["kind"], "status": j["status"], "attempts": j["attempts"], "error": j["last_error"] or ""}
+                    for j in self.jobs.list("dead", limit=100000)]
+        elif what == "audit":
+            rows = [{k: e[k] for k in ("seq", "actor", "role", "action", "target")} for e in self.audit.entries(limit=1000000)]
+        else:
+            raise KeyError(what)
+        self.audit.record(who, "export", f"export:{what}", {"rows": len(rows)}, role=self._role(who))
+        buf = io.StringIO()
+        if rows:
+            w = csv.DictWriter(buf, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+        return buf.getvalue()
 
     def integrations(self):
         return [dict(a.status(), key=k, needs=ENV[k]) for k, a in self.adapters.items()]
 
     def snapshot(self):
-        runs = []
-        for r in self.s.list("runs"):
-            runs.append({"id": r["id"], "flow": r["flow"], "via": r["via"], "route": r["route"], "status": r["_status"],
-                         "checks": r["validation"]["checks"], "data": r["validation"]["data"], "steps": r["steps"]})
-        return {"runs": runs, "jobs": self.jobs.list(limit=300), "job_counts": self.jobs.counts(), "audit": self.audit.entries(limit=300),
-                "audit_ok": self.audit.verify(), "integrations": self.integrations(), "roles": self.roles.matrix(), "users": self.roles.users,
-                "settings": {k: self.s.setting(k) for k in DEFAULT_SETTINGS}}
+        mail = [self._public(r) for r in self.s.list("mail", limit=100000)]
+        return {"runs": [self._run_row(r) for r in self.s.list("runs")], "jobs": self.jobs.list(limit=400), "job_counts": self.jobs.counts(),
+                "audit": self.audit.entries(limit=400), "audit_ok": self.audit.verify(), "integrations": self.integrations(),
+                "roles": self.roles.matrix(), "users": self.roles.users, "settings": self.settings(), "limits": {**LIMITS, **RANGES},
+                "mail": mail, "suggestions": self.suggestions("tom"), "clusters": self.complaint_clusters(),
+                "batches": [{k: v for k, v in b.items() if not k.startswith("_")} | {"status": b["_status"]} for b in self.s.list("batches")],
+                "customers": [{k: v for k, v in c.items() if not k.startswith("_")} for c in self.s.list("customers")],
+                "slack": self.adapters["slack"].sent, "deliveries": self.adapters["webhooks"].calls, "webhook_log": self.hooks.recent(60),
+                "subscriptions": self.subscriptions(), "keys": self.keys.list(), "schema_version": self.s.schema_version(),
+                "event_types": WEBHOOK_EVENTS, "cluster_alerts": (self.s.get("state", "watch") or {}).get("cluster_detail", [])}
 
 
 EVENTS = [
@@ -197,15 +400,120 @@ EVENTS = [
 ]
 
 
+def signed(svc, email, at=None, secret=None, event=None):
+    """What n8n sends: the email as JSON, signed with the shared secret."""
+    body = json.dumps({"email": email}, sort_keys=True).encode()
+    t = str(int(at if at is not None else svc.s.clock()))
+    h = {"X-Mailroom-Timestamp": t, "X-Mailroom-Signature": sign(secret or svc.s.setting("inbox_secret"), t, body)}
+    if event:
+        h["X-N8n-Execution-Id"] = event
+    return h, body
+
+
+def _inbox_day(svc, clock, set_clock, tick):
+    """Monday 24 November at orders@: the morning's mail and an afternoon with a new practice and more damaged boxes."""
+    from .inbox import RETRY_E24, load, ts
+
+    morning, afternoon = load("emails.json"), load("afternoon.json")["emails"]
+    mail = sorted(morning + afternoon, key=lambda e: (e["received"], e["id"]))
+    svc.subscribe("lena", "https://ops.northvale.example/hooks/mailroom", ["review.needed", "error.parked", "complaints.cluster", "draft.overdue"])
+    svc.adapters["webhooks"].failing["https://ops.northvale.example/hooks/mailroom"] = 1
+    svc.create_key("lena", "n8n", "n8n inbox workflow")
+    svc.adapters["claude"].recorded["E-24"] = {"error": "HTTP 529 overloaded_error from api.anthropic.com"}
+    actions = [
+        ("2026-11-24T09:30:00Z", "bulk"), ("2026-11-24T09:30:20Z", "undo"), ("2026-11-24T09:40:00Z", "edit"),
+        ("2026-11-24T10:05:00Z", "lead"), ("2026-11-24T12:15:00Z", "api_back"), ("2026-11-24T11:30:00Z", "review"),
+        ("2026-11-24T13:00:00Z", "bulk"), ("2026-11-24T14:30:00Z", "accept"), ("2026-11-24T14:35:00Z", "apply"),
+    ]
+    events = [(ts(e["received"]) + 60, "mail", e) for e in mail] + [(ts(at), "act", a) for at, a in actions]
+    events += [(ts("2026-11-24T08:00:00Z") + h * 3600, "tick", None) for h in range(11)]
+    sig = 0
+
+    def advance(t):  # the worker between events: due jobs run as time passes
+        while clock[0] < t:
+            set_clock(min(t, clock[0] + 60))
+            svc.jobs.run_due()
+
+    for at, kind, x in sorted(events, key=lambda v: (v[0], v[1])):
+        advance(at)
+        if kind == "mail":
+            if x["id"] == "E-20":
+                svc.adapters["sheets"].fail_next(1, ConnectionError("Google Sheets 429: quota exceeded"))
+            sig += 1
+            h, body = signed(svc, x, event=f"exec-{sig}")
+            svc.inbox_webhook(h, body)
+            if x["id"] == "E-01":  # n8n retried its HTTP step after a timeout: same execution, handled once
+                svc.inbox_webhook(h, body)
+            if x["id"] == "E-03":  # a forged call and a replayed old one never reach the inbox
+                for bad in (signed(svc, x, secret="not-the-secret-at-all", event="forged-1"), signed(svc, x, at=at - 3600, event="old-1")):
+                    try:
+                        svc.inbox_webhook(*bad)
+                    except PermissionError as e:
+                        log.info("webhook refused", extra={"ctx": {"why": str(e)}})
+        elif kind == "tick":
+            svc.schedule()
+        elif x == "bulk":
+            p = svc.bulk_preview("mia")
+            svc.bulk_approve("mia", p["token"])
+        elif x == "undo":  # Mia spots the apology for the wrong items should name the PO and takes it back
+            svc.undo("mia", "E-09")
+        elif x == "edit":
+            r = svc.mail_detail("mia", "E-09")
+            try:
+                svc.edit_draft("mia", "E-09", r["draft"]["text"] + " The right items will arrive tomorrow.", expect=r["version"])
+            except ValueError as e:
+                log.info("edit refused", extra={"ctx": {"why": str(e)}})
+            r = svc.mail_detail("mia", "E-09")
+            svc.edit_draft("mia", "E-09", r["draft"]["text"].replace("shortly.", "shortly with a replacement for PO-2026-1190."), expect=r["version"])
+            svc.approve("mia", "E-09", expect=svc.mail_version("E-09"))
+        elif x == "lead":
+            for r in svc.list_mail("tom", state="awaiting approval", limit=100)["items"]:
+                if r["draft"]["approver"] == "lead":
+                    svc.approve("tom", r["id"], expect=r["version"])
+        elif x == "api_back":
+            svc.adapters["claude"].recorded["E-24"] = RETRY_E24
+            for j in svc.jobs.list("dead"):
+                try:
+                    svc.error_action("mia", j["id"], "retry")
+                except Forbidden as e:
+                    log.info("retry refused", extra={"ctx": {"who": "mia", "why": str(e)}})
+                svc.error_action("tom", j["id"], "retry")
+        elif x == "review":
+            for mid, out, note in (("E-03", "blocked", "Lookalike of brightsmile-dental; reported to IT."), ("E-21", "blocked", "Called Medline on the number we have: they sent nothing."),
+                                   ("E-12", "handled", "PO-2026-1099 is a typo for PO-2026-1199; answered by phone.")):
+                svc.resolve("tom", mid, out, note, expect=svc.mail_version(mid))
+        elif x == "accept":
+            for mid in ("A-01", "A-02"):
+                svc.resolve("tom", mid, "accepted", "New practice, signed up by phone on Friday.", expect=svc.mail_version(mid))
+        elif x == "apply":
+            svc.apply_suggestion("tom", "add-customer:lindenhof-dental.example", name="Lindenhof Dental")
+        for _ in range(3):
+            svc.jobs.run_due()
+    for h in (16.5, 17.5):  # the late afternoon: the last PO waits too long, and the boxes keep coming back damaged
+        advance(ts("2026-11-24T00:00:00Z") + h * 3600)
+        svc.schedule()
+        for _ in range(3):
+            svc.jobs.run_due()
+            tick(120)
+
+
 def demo_run(path=":memory:"):
-    """A morning of runs from n8n, Make and Zapier: duplicates absorbed, a HubSpot rate limit that
-    recovers, an expired QuickBooks token that parks a bill in the error queue until the operator
-    reconnects it, a viewer refused, and a report whose invented percentage is caught."""
+    """Monday's mail through the inbox service, then a morning of library runs from n8n, Make and
+    Zapier: duplicates absorbed, a HubSpot rate limit that recovers, an expired QuickBooks token that
+    parks a bill in the error queue until the operator reconnects it, a viewer refused, and a report
+    whose invented percentage is caught."""
+    import random
+
     from .platform import logs
     logs.setup()
-    clock = [1764057600.0]  # 2026-11-25 08:00 UTC
-    svc = Service(Store(path, clock=lambda: clock[0]))
+    clock = [1795507200.0]  # 2026-11-24 08:00 UTC
+    rnd = random.Random(11)
+    token = lambda n: "".join(rnd.choice("abcdefghijkmnopqrstuvwxyz23456789") for _ in range(n))  # noqa: E731
+    svc = Service(Store(path, clock=lambda: clock[0]), token=token)
     tick = lambda s: clock.__setitem__(0, clock[0] + s)  # noqa: E731
+    _inbox_day(svc, clock, lambda t: clock.__setitem__(0, max(clock[0], t)), tick)
+
+    clock[0] = 1795593600.0  # 2026-11-25 08:00 UTC
     svc.adapters["hubspot"].fail_next(2, ConnectionError("HubSpot 429: too many requests"))
     svc.s.set_setting("quickbooks_connected", False)
     for who, flow, payload in EVENTS:
@@ -216,12 +524,13 @@ def demo_run(path=":memory:"):
         tick(130)
         svc.jobs.run_due()
     try:
-        svc.error_action("mia", svc.jobs.list("dead")[0]["id"], "retry")
+        svc.error_action("ana", svc.jobs.list("dead")[0]["id"], "retry")
     except (Forbidden, IndexError) as e:
-        log.info("retry refused", extra={"ctx": {"who": "mia", "why": str(e)}})
+        log.info("retry refused", extra={"ctx": {"who": "ana", "why": str(e)}})
     svc.update_setting("tom", "quickbooks_connected", True)
     for j in svc.jobs.list("dead"):
-        svc.error_action("tom", j["id"], "retry")
+        if j["kind"] == "flow.run":
+            svc.error_action("tom", j["id"], "retry")
     tick(60)
     svc.jobs.run_due()
     return svc

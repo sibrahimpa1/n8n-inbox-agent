@@ -71,7 +71,7 @@ def test_expired_token_parks_then_operator_recovers(run):
     bills = [r for r in run.snapshot()["runs"] if r["route"] == "post" and r["flow"] == "invoice-to-accounting"]
     assert bills and all(r["status"] == "done" for r in bills)
     acts = [(e["actor"], e["action"]) for e in run.audit.entries(limit=500)]
-    assert ("mia", "denied") in acts and ("tom", "job.retry") in acts
+    assert ("ana", "denied") in acts and ("tom", "job.retry") in acts
     assert run.audit.verify()["ok"]
 
 

@@ -1,0 +1,156 @@
+{
+ "about": "Afternoon mail for the service demo: a new practice the workflow doesn't know, and more damaged deliveries.",
+ "emails": [
+  {
+   "id": "A-01",
+   "message_id": "<k1@lindenhof-dental.example>",
+   "from": "Sabine Roth <einkauf@lindenhof-dental.example>",
+   "subject": "PO-2026-1210 first order",
+   "received": "2026-11-24T13:05:00Z",
+   "headers": {},
+   "text": "Hello Northvale,\n\nWe opened our second practice and would like to order from you. PO-2026-1210 attached.\n\nSabine",
+   "attachments": [
+    {
+     "name": "PO-2026-1210.pdf",
+     "text": "PURCHASE ORDER PO-2026-1210\nLindenhof Dental\nGLV-NIT-M  8 x 14.50 = 116.00\nMSK-L2-50  4 x 11.20 = 44.80\nTOTAL EUR 160.80"
+    }
+   ]
+  },
+  {
+   "id": "A-02",
+   "message_id": "<k2@lindenhof-dental.example>",
+   "from": "Sabine Roth <einkauf@lindenhof-dental.example>",
+   "subject": "PO-2026-1211 bibs",
+   "received": "2026-11-24T14:10:00Z",
+   "headers": {},
+   "text": "One more order for bibs, PO-2026-1211 attached. Thanks!",
+   "attachments": [
+    {
+     "name": "PO-2026-1211.pdf",
+     "text": "PURCHASE ORDER PO-2026-1211\nLindenhof Dental\nBIB-2PLY-500  3 x 32.00 = 96.00\nTOTAL EUR 96.00"
+    }
+   ]
+  },
+  {
+   "id": "A-03",
+   "message_id": "<k3@lindenhof-dental.example>",
+   "from": "Sabine Roth <einkauf@lindenhof-dental.example>",
+   "subject": "PO-2026-1212 saliva ejectors",
+   "received": "2026-11-24T16:20:00Z",
+   "headers": {},
+   "text": "Hi, PO-2026-1212 attached for saliva ejectors.",
+   "attachments": [
+    {
+     "name": "PO-2026-1212.pdf",
+     "text": "PURCHASE ORDER PO-2026-1212\nLindenhof Dental\nSAL-EJ-100  10 x 6.40 = 64.00\nTOTAL EUR 64.00"
+    }
+   ]
+  },
+  {
+   "id": "A-04",
+   "message_id": "<k4@oakridge-ortho.example>",
+   "from": "Dr. Paul Novak <office@oakridge-ortho.example>",
+   "subject": "Crushed carton, PO-2026-1175",
+   "received": "2026-11-24T14:40:00Z",
+   "headers": {},
+   "text": "The carton for PO-2026-1175 came in crushed and the pouches inside are torn. Can you replace them?",
+   "attachments": []
+  },
+  {
+   "id": "A-05",
+   "message_id": "<k5@brightsmile-dental.example>",
+   "from": "Hana Petrov <orders@brightsmile-dental.example>",
+   "subject": "Damaged delivery PO-2026-1188 again?",
+   "received": "2026-11-24T15:30:00Z",
+   "headers": {},
+   "text": "Our sister practice at Lakeside says another box from PO-2026-1188 was damaged in the same delivery. Same carrier problem?",
+   "attachments": []
+  }
+ ],
+ "recorded": {
+  "A-01": {
+   "type": "purchase_order",
+   "confidence": 0.95,
+   "summary": "First order from a new practice.",
+   "fields": {
+    "po_number": "PO-2026-1210",
+    "ship_to": null,
+    "requested_date": null,
+    "total": 160.8,
+    "lines": [
+     {
+      "sku": "GLV-NIT-M",
+      "qty": 8,
+      "unit_price": 14.5
+     },
+     {
+      "sku": "MSK-L2-50",
+      "qty": 4,
+      "unit_price": 11.2
+     }
+    ]
+   },
+   "reply": "Hi Sabine, thank you for PO-2026-1210 (2 lines, EUR 160.80). We've logged it and will confirm dispatch by email."
+  },
+  "A-02": {
+   "type": "purchase_order",
+   "confidence": 0.96,
+   "summary": "Bibs order.",
+   "fields": {
+    "po_number": "PO-2026-1211",
+    "ship_to": null,
+    "requested_date": null,
+    "total": 96.0,
+    "lines": [
+     {
+      "sku": "BIB-2PLY-500",
+      "qty": 3,
+      "unit_price": 32.0
+     }
+    ]
+   },
+   "reply": "Hi Sabine, thank you for PO-2026-1211 (1 lines, EUR 96.00). We've logged it and will confirm dispatch by email."
+  },
+  "A-03": {
+   "type": "purchase_order",
+   "confidence": 0.97,
+   "summary": "Saliva ejectors order.",
+   "fields": {
+    "po_number": "PO-2026-1212",
+    "ship_to": null,
+    "requested_date": null,
+    "total": 64.0,
+    "lines": [
+     {
+      "sku": "SAL-EJ-100",
+      "qty": 10,
+      "unit_price": 6.4
+     }
+    ]
+   },
+   "reply": "Hi Sabine, thank you for PO-2026-1212 (1 lines, EUR 64.00). We've logged it and will confirm dispatch by email."
+  },
+  "A-04": {
+   "type": "support",
+   "confidence": 0.94,
+   "summary": "Crushed carton, torn pouches.",
+   "fields": {
+    "po_number": "PO-2026-1175",
+    "issue": "damaged",
+    "urgency": "high"
+   },
+   "reply": "Hello, sorry the carton for PO-2026-1175 arrived crushed. We've opened a ticket and will arrange a replacement."
+  },
+  "A-05": {
+   "type": "support",
+   "confidence": 0.92,
+   "summary": "Another damaged box in the same delivery.",
+   "fields": {
+    "po_number": "PO-2026-1188",
+    "issue": "damaged",
+    "urgency": "normal"
+   },
+   "reply": "Hi Hana, sorry to hear that. We've opened a ticket for PO-2026-1188 and will look into it."
+  }
+ }
+}
