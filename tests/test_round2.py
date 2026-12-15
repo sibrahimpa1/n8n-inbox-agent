@@ -317,3 +317,13 @@ def test_demo_day_is_consistent():
     assert not any(c["op"] == "message.send" for c in svc.adapters["gmail"].calls)
     acts = {(a["actor"], a["action"]) for a in snap["audit"]}
     assert {("mia", "draft.undone"), ("mia", "draft.edit_refused"), ("n8n", "webhook.rejected"), ("tom", "suggestion.applied")} <= acts
+
+
+def test_live_page_carries_round_two():
+    """The published demo shows the new parts: rail, bulk preview, undo, learned suggestion, ops, tour, service eval."""
+    from harness.replay import ROOT
+
+    html = (ROOT / "site" / "index.html").read_text()
+    for needle in ('class="rail"', "bulkPanel", "undoBar", "Learned from reviewers", "function ops()", "mailroom.tour.v2", "service-eval", "lindenhof-dental.example", "complaints.cluster"):
+        assert needle in html, needle
+    assert '"service": {' in html or '"service":{' in html

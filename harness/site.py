@@ -28,18 +28,28 @@ def runs_payload():
     snap["tamper"] = {"edited": 4, **Audit(copy).verify()}
     snap["perms"] = PERMISSIONS
     snap["logs"] = [{k: v for k, v in r.items() if k != "ts"} for r in RECENT if r.get("logger") in ("jobs", "runs")][-60:]
+    keep = ("runs", "jobs", "job_counts", "audit", "audit_ok", "integrations", "roles", "users", "settings", "limits", "tamper", "perms", "logs",
+            "suggestions", "cluster_alerts", "batches", "customers", "slack", "deliveries", "webhook_log", "subscriptions", "keys", "schema_version", "event_types")
+    snap = {k: snap[k] for k in keep}
+    snap["mail_states"] = {m["id"]: {"route": m["route"], "status": m["status"], "draft": (m.get("draft") or {}).get("state"),
+                                     "by": (m.get("draft") or {}).get("approved_by"), "resolved": m.get("resolved")} for m in svc.snapshot()["mail"]}
     return snap
 
 
 def payload():
     wf = json.loads((ROOT / "workflow" / "inbox-agent.json").read_text())
+    from .inbox import RETRY_E24
+
     retry = dict(load("recorded.json")["E-20"])
-    retry.update(summary="One more order with large gloves and alginate.", reply="Hi Amira, thank you for PO-2026-1206 (2 lines, EUR 211.50). It's logged and we'll confirm dispatch.",
-                 fields={"po_number": "PO-2026-1206", "ship_to": None, "requested_date": None, "total": 211.50,
-                         "lines": [{"sku": "GLV-NIT-L", "qty": 12, "unit_price": 14.50}, {"sku": "IMP-ALG-500", "qty": 2, "unit_price": 18.75}]})
+    retry.update(RETRY_E24)
     ev = evals.run()
+    sv = evals.run_service()
+    ev["service"] = sv
+    aft = load("afternoon.json")
+    emails = sorted(load("emails.json") + aft["emails"], key=lambda e: (e["received"], e["id"]))
+    recorded = dict(load("recorded.json"), **aft["recorded"])
     return {
-        "world": load("world.json"), "emails": load("emails.json"), "recorded": load("recorded.json"),
+        "world": load("world.json"), "emails": emails, "recorded": recorded, "morning": [e["id"] for e in load("emails.json")],
         "retry": {"E-24": retry},
         "failures": {f"{k[0]}|{k[1]}": v for k, v in DEFAULT_FAILURES.items()},
         "workflow": {"name": wf["name"], "nodes": [{"name": n["name"], "type": n["type"].split(".")[-1], "position": n["position"],

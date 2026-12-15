@@ -91,13 +91,16 @@ class Outbound(Mock):
 
     def __init__(self, name):
         super().__init__(name)
-        self.failing = {}
+        self.failing, self.log = {}, []
 
     def call(self, op, **kw):
         url = kw.get("url", "")
+        entry = {"url": url, "event": kw.get("headers", {}).get("X-Mailroom-Event"), "at": kw.get("headers", {}).get("X-Mailroom-Timestamp"), "ok": True}
+        self.log.append(entry)
         if self.failing.get(url):
             self.failing[url] -= 1
             super().call(op, **kw)
+            entry.update(ok=False, error=f"{url} answered 503")
             raise ConnectionError(f"{url} answered 503")
         return super().call(op, **kw)
 
@@ -368,7 +371,7 @@ class Service(InboxDesk):
                 "mail": mail, "suggestions": self.suggestions("tom"), "clusters": self.complaint_clusters(),
                 "batches": [{k: v for k, v in b.items() if not k.startswith("_")} | {"status": b["_status"]} for b in self.s.list("batches")],
                 "customers": [{k: v for k, v in c.items() if not k.startswith("_")} for c in self.s.list("customers")],
-                "slack": self.adapters["slack"].sent, "deliveries": self.adapters["webhooks"].calls, "webhook_log": self.hooks.recent(60),
+                "slack": self.adapters["slack"].sent, "deliveries": self.adapters["webhooks"].log, "webhook_log": self.hooks.recent(60),
                 "subscriptions": self.subscriptions(), "keys": self.keys.list(), "schema_version": self.s.schema_version(),
                 "event_types": WEBHOOK_EVENTS, "cluster_alerts": (self.s.get("state", "watch") or {}).get("cluster_detail", [])}
 
