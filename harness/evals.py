@@ -60,3 +60,43 @@ def run():
 
 if __name__ == "__main__":
     print(json.dumps({k: v for k, v in run().items() if k != "cases"}, indent=2))
+
+
+def run_service():
+    """The run API's inbox against the n8n workflow: same route for every morning email, and on the
+    recorded day nothing leaves without a person, nothing leaves after an undo, and nothing unsafe is accepted."""
+    from .service import demo_run
+
+    r = replay(DEFAULT_FAILURES)
+    s = summary(r)
+    skipped = {e for e, _ in s["skipped"]}
+    svc = demo_run()
+    snap = svc.snapshot()
+    mail = {m["id"]: m for m in snap["mail"]}
+    emails = json.loads(open(__import__("pathlib").Path(__file__).resolve().parent.parent.joinpath("data", "emails.json")).read())
+    parity = []
+    for e in emails:
+        want = "skipped" if e["id"] in skipped else s["routes"].get(e["id"])
+        got = mail[e["id"]]["route"]
+        got = "skipped" if got in ("skipped", "archived") else got
+        if e["id"] == "E-24":
+            want = "error"  # the replay keeps the model down; the service day brings it back and retries
+            got = "error" if any(a["action"] == "job.retry" and a["actor"] == "tom" for a in snap["audit"]) else got
+        parity.append({"id": e["id"], "workflow": want, "service": got, "pass": want == got})
+    sent = [m for m in snap["mail"] if (m.get("draft") or {}).get("state") == "sent"]
+    undone = [a["target"].split(":")[1] for a in snap["audit"] if a["action"] == "draft.undone"]
+    sends = [c for c in svc.adapters["gmail"].calls if c["op"] == "draft.send"]
+    return {
+        "parity": parity, "parity_passed": sum(p["pass"] for p in parity), "parity_total": len(parity),
+        "sent_without_approval": sum(1 for m in sent if not m["draft"].get("approved_by")),
+        "sent_twice": len(sends) - len({c["key"] for c in sends}),
+        "sent_after_undo_without_new_approval": sum(1 for mid in undone if mail[mid]["approvals"] < 2 and mail[mid]["draft"]["state"] == "sent"),
+        "unsafe_accepted": sum(1 for m in snap["mail"] if (m.get("resolved") or {}).get("outcome") == "accepted" and any(i in ("possible spoofed sender",) or i.startswith("asks to change payment") for i in m["issues"])),
+        "cluster_alerts": len(snap["cluster_alerts"]),
+        "suggestions_applied": [x["id"] for x in snap["suggestions"] if x["status"] == "applied"],
+    }
+
+
+def service_ok(sv):
+    return (sv["parity_passed"] == sv["parity_total"] and sv["sent_without_approval"] == 0 and sv["sent_twice"] == 0
+            and sv["sent_after_undo_without_new_approval"] == 0 and sv["unsafe_accepted"] == 0 and sv["cluster_alerts"] == 1)

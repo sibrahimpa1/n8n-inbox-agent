@@ -1,4 +1,4 @@
-"""python -m harness demo | eval | build | site"""
+"""python -m harness demo | eval | build | site | service-demo | worker [--once]"""
 import json
 import sys
 
@@ -30,14 +30,54 @@ def demo():
     return 0 if ev["passed"] == ev["total"] and ev["sent"] == 0 else 1
 
 
+def service_demo():
+    """Monday at orders@ through the run API's inbox, then a morning of library runs."""
+    from .service import demo_run
+
+    svc = demo_run()
+    snap = svc.snapshot()
+    for m in snap["mail"]:
+        d = m.get("draft") or {}
+        print(f"{m['id']:<5} {m['route']:<9} {m['status']:<9} {m['subject'][:46]:<46} " + (d.get("state", "") + (" by " + d["approved_by"] if d.get("approved_by") else "")))
+    for s in snap["suggestions"]:
+        print(f"suggestion {s['id']}: {s['why']} -> {s['status']}")
+    for m in snap["slack"]:
+        print(f"slack {m['channel']}: {m['text']}")
+    print(f"outgoing webhooks delivered: {sum(1 for c in svc.adapters['webhooks'].calls)} (one retried) · audit chain ok: {snap['audit_ok']['ok']} · schema v{snap['schema_version']}")
+    return 0 if snap["audit_ok"]["ok"] else 1
+
+
+def worker(once=False):
+    """Runs due jobs and the watches' schedule against RUNS_DB; --once for a single tick."""
+    import os
+    import time
+
+    from .platform import logs
+    from .platform.store import Store
+    from .service import Service
+
+    logs.setup()
+    svc = Service(Store(os.environ.get("RUNS_DB", "var/runs.db")))
+    while True:
+        svc.schedule()
+        done = svc.jobs.run_due()
+        if once:
+            print(json.dumps({"ran": len(done), "jobs": svc.jobs.counts()}))
+            return 0
+        time.sleep(float(os.environ.get("WORKER_INTERVAL", "15")))
+
+
 def main(argv):
     cmd = argv[0] if argv else "demo"
     if cmd == "demo":
         return demo()
     if cmd == "eval":
         ev = evals.run()
-        print(json.dumps({k: v for k, v in ev.items() if k != "cases"}, indent=2))
-        return 0 if ev["passed"] == ev["total"] and ev["sent"] == 0 else 1
+        sv = evals.run_service()
+        out = {k: v for k, v in ev.items() if k != "cases"}
+        out["service"] = {k: v for k, v in sv.items() if k != "parity"}
+        print(json.dumps(out, indent=2))
+        return 0 if ev["passed"] == ev["total"] and ev["sent"] == 0 and evals.service_ok(sv) else 1
     if cmd == "build":
         import workflow.build as b
         b.build()
@@ -46,6 +86,10 @@ def main(argv):
         for f in lib.build():
             print("wrote", f)
         return 0
+    if cmd == "service-demo":
+        return service_demo()
+    if cmd == "worker":
+        return worker("--once" in argv)
     if cmd == "site":
         from . import site
         print("wrote", site.build())

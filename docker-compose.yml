@@ -3,3 +3,15 @@ services:
     build: .
     ports: ["8000:8000"]
     volumes: ["./var:/app/var"]
+    env_file:
+      - path: .env.example
+      - path: .env
+        required: false
+  worker:
+    build: .
+    command: ["python", "-m", "harness", "worker"]
+    volumes: ["./var:/app/var"]
+    env_file:
+      - path: .env.example
+      - path: .env
+        required: false

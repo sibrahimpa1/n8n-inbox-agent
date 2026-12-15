@@ -34,6 +34,10 @@ jobs:
         run: python -m harness eval
       - name: Offline demo
         run: python -m harness demo
+      - name: Service day (inbox, approvals, suggestions, watches)
+        run: python -m harness service-demo
+      - name: Worker tick
+        run: RUNS_DB=/tmp/worker.db python -m harness worker --once
       - name: Live demo page is up to date
         run: |
           cp site/index.html /tmp/site.html
