@@ -16,6 +16,7 @@ class Permanent(Exception):
 class Jobs:
     def __init__(self, store, audit=None, base_delay=30.0):
         self.s, self.audit, self.base_delay, self.handlers = store, audit, base_delay, {}
+        self.on_dead = None  # called with (job, error) when a job is parked
 
     def handler(self, kind):
         def wrap(fn):
@@ -87,6 +88,8 @@ class Jobs:
             log.warning("job failed", extra={"ctx": {"job": job["id"], "kind": job["kind"], "attempt": job["attempts"], "status": status, "error": str(e)}})
             if status == "dead" and self.audit:
                 self.audit.record("system", "job.dead", f"job:{job['id']}", {"kind": job["kind"], "error": str(e)})
+            if status == "dead" and self.on_dead:
+                self.on_dead(job, f"{type(e).__name__}: {e}")
             if not isinstance(e, (Permanent, ConnectionError, TimeoutError, RuntimeError, ValueError, KeyError)):
                 log.debug(traceback.format_exc())
             return {"id": job["id"], "status": status, "error": str(e)}
