@@ -5,15 +5,21 @@
 // The model classifies and extracts; this code decides. Nothing here sends mail:
 // replies are only ever saved as drafts for a person to approve.
 
-const CARD = /\b(?:\d[ -]?){13,19}\b/g;
+const DIGITS = /\d(?:[ .\u00a0\u2009\u202f-]?\d){12,}/g;
+const ACCOUNT = /\b[A-Z]{2}\d{2}(?:[ \u00a0\u202f-]?[A-Z0-9]{1,4}){3,8}\b/gi;
 const IBAN = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b/g;
 const PO_RE = /^PO-\d{4}-\d{4}$/;
 const TYPES = ["purchase_order", "order_change", "quote_request", "support", "order_status", "invoice", "payment_change", "other"];
 
+// The address is the last <...> outside quotes. A sender picks the name in front of it, and can write an address there.
 function domainOf(from) {
-  const m = String(from).match(/<([^>]+)>/);
-  const addr = (m ? m[1] : String(from)).trim().toLowerCase();
-  return { address: addr, local: addr.split("@")[0], domain: addr.split("@")[1] || "" };
+  const all = String(from).replace(/"(?:[^"\\]|\\.)*"/g, "").match(/<[^<>]*>/g);
+  const addr = (all ? all[all.length - 1].slice(1, -1) : String(from)).trim().toLowerCase(), at = addr.lastIndexOf("@");
+  return { address: addr, local: at < 0 ? addr : addr.slice(0, at), domain: at < 0 ? "" : addr.slice(at + 1) };
+}
+function shownName(from) {
+  const s = String(from), at = s.lastIndexOf("<");
+  return at < 0 ? "" : s.slice(0, at).replace(/["\\]/g, "").trim();
 }
 
 function luhn(digits) {
@@ -26,12 +32,36 @@ function luhn(digits) {
   return sum % 10 === 0;
 }
 
+function ibanOk(s) {
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false;
+  let rest = 0;
+  for (const c of s.slice(4) + s.slice(0, 4)) for (const d of String(parseInt(c, 36))) rest = (rest * 10 + +d) % 97;
+  return rest === 1;
+}
+
 // Card numbers (Luhn-valid) and IBANs never reach the model or a sheet.
 function redact(text) {
   const found = [];
-  let out = String(text || "").replace(CARD, (m) => {
-    const d = m.replace(/\D/g, "");
-    if (d.length >= 13 && luhn(d)) { found.push("card number"); return "[card number removed]"; }
+  let out = String(text || "").replace(DIGITS, (m) => {
+    // An expiry date or a security code may follow the card number, so whole groups of digits are tried, not only all of them.
+    const parts = m.split(/([^\d])/);
+    for (let i = 0; i < parts.length; i += 2) {
+      for (let j = parts.length - 1; j >= i; j -= 2) {
+        const d = parts.slice(i, j + 1).join("").replace(/\D/g, "");
+        if (d.length < 13 || d.length > 19 || !luhn(d)) continue;
+        found.push("card number");
+        return parts.slice(0, i).join("") + "[card number removed]" + parts.slice(j + 1).join("");
+      }
+    }
+    return m;
+  });
+  out = out.replace(ACCOUNT, (m) => {  // any case, spaces or dashes, when the check digits are right
+    const parts = m.split(/([^A-Za-z0-9])/);
+    for (let j = parts.length - 1; j >= 0; j -= 2) {
+      if (!ibanOk(parts.slice(0, j + 1).join("").replace(/[^A-Za-z0-9]/g, "").toUpperCase())) continue;
+      found.push("bank account");
+      return "[bank account removed]" + parts.slice(j + 1).join("");
+    }
     return m;
   });
   out = out.replace(IBAN, () => { found.push("bank account"); return "[bank account removed]"; });
@@ -77,7 +107,9 @@ function editDistance(a, b) {
 }
 function lookalike(domain, known) {
   if (known.indexOf(domain) >= 0) return null;
+  const label = (d) => orgDomain(d).split(".")[0];
   for (const k of known) {
+    if (domain.indexOf(k + ".") === 0 || (label(k).length > 5 && label(k) === label(domain) && orgDomain(k) !== orgDomain(domain))) return k;  // the same name under another ending
     if (skeleton(k) === skeleton(domain) || editDistance(k, domain) <= 2) return k;
   }
   return null;
@@ -139,7 +171,7 @@ function trust(msg, world) {
   if (like) add("check", "lookalike", "sender domain " + msg.domain + " imitates " + like);
   const reply = h["reply-to"] ? domainOf(h["reply-to"][0]).domain : "";
   if (reply && orgDomain(reply) !== orgDomain(msg.domain)) add("check", "reply_to", "answers would go to " + reply + ", not " + msg.domain);
-  const shown = String(msg.from).split("<")[0].toLowerCase();
+  const shown = shownName(msg.from).toLowerCase();
   const claims = isKnown ? null : known.find((k) => shown.indexOf(k) >= 0);
   if (claims) add("check", "name", "the name shown says " + claims + ", the address does not");
   const verdict = reasons.some((r) => r.level === "stop") ? "stop" : reasons.length ? "check" : "ok";
@@ -169,6 +201,31 @@ function units(n) { return n + (n === 1 ? " unit" : " units"); }
 // It decides nothing: it names the conflicts and the choices that settle them. settle() works one choice out.
 // req: { po, lines: [{ sku, qty, unit_price }], full, ship_to, requested_date, cancel, total }
 // full: the lines are the whole order (a new or resent PO). Otherwise they only change the products they name.
+function realDate(s) { const d = new Date(String(s) + "T00:00:00Z"); return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(d) && d.toISOString().slice(0, 10) === s; }
+// A model answers in whatever shape it likes. What can't be used is named for a person, never guessed.
+function readFields(raw, received, issues) {
+  const f = Object.assign({}, raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {});
+  const bad = (k) => issues.push("the " + k + " as read can't be used");
+  const number = (v) => typeof v === "string" && /^\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : v;
+  if (f.lines != null && !(Array.isArray(f.lines) && f.lines.every((l) => l && typeof l === "object" && typeof l.sku === "string"))) { bad("order lines"); f.lines = []; }
+  if (f.lines) f.lines = f.lines.map((l) => l.unit_price == null ? l : Object.assign({}, l, { unit_price: number(l.unit_price) }));
+  ["total", "amount"].forEach((k) => { if (f[k] == null) return; f[k] = number(f[k]); if (!Number.isFinite(f[k])) { bad(k); f[k] = null; } });
+  ["po_number", "ship_to", "requested_date", "invoice_number"].forEach((k) => { if (f[k] == null) return; if (typeof f[k] === "object") { bad(k.replace("_", " ")); f[k] = null; } else f[k] = String(f[k]).trim(); });
+  if (f.requested_date && !(realDate(f.requested_date) && f.requested_date >= String(received || "").slice(0, 10))) {
+    issues.push("asks for delivery on " + f.requested_date + (realDate(f.requested_date) ? ", which has passed" : ", which is not a date"));
+    f.requested_date = null;
+  }
+  return f;
+}
+// The same product on two lines of one PO is one line for the sum of both.
+function joinLines(lines) {
+  return (lines || []).reduce((a, l) => {
+    const same = a.find((x) => x.sku === l.sku && (x.unit_price == null ? null : x.unit_price) === (l.unit_price == null ? null : l.unit_price));
+    if (same && Number.isInteger(l.qty) && Number.isInteger(same.qty) && l.qty > 0 && same.qty > 0) same.qty += l.qty; else a.push(Object.assign({}, l));
+    return a;
+  }, []);
+}
+
 function planOrder(req, order, customer, world) {
   const base = order ? parseItems(order.items) : [], status = order ? order.status || "New" : null;
   const want = {};
@@ -275,6 +332,7 @@ function question(msg, f, issues) {
   const all = issues.join("; "), g = greeting(msg);
   if (issues.indexOf(NOT_CONFIRMED) >= 0) return g + " we couldn't confirm that this email came from you, so we haven't acted on it. Please call us on the number you already have for us.";
   if (/could not be read/.test(all)) return g + " we couldn't open the attachment. Could you send it again as a PDF, or paste the order into the email?";
+  if (/no order named/.test(all) || (/no valid PO number/.test(all) && /change an order/.test(all))) return g + " which order is this about? Please send us its PO number.";
   if (/no valid PO number/.test(all) && f.lines && f.lines.length) return g + " thanks for your order. Which PO number should we book it under?";
   if (/is not in the Orders sheet/.test(all)) return g + " we can't find " + f.po_number + ". Could you check the number?";
   if (/model unsure/.test(all)) return g + (/attach/i.test(msg.text) && !(msg.attachments || []).length ? " there was no attachment on your email. Could you send it again?" : " we're not sure what you need. Could you tell us a little more?");
@@ -352,7 +410,8 @@ function validateLines(lines, world, needPrice) {
     const p = own(world.products, l.sku);
     if (!p) { issues.push("unknown product " + l.sku); return; }
     if (!(Number.isInteger(l.qty) && l.qty > 0)) issues.push("bad quantity for " + l.sku);
-    if (l.unit_price != null && !Number.isFinite(l.unit_price)) issues.push("price of " + l.sku + " is not a number");
+    if (lines.filter((x) => x.sku === l.sku).length > 1 && lines.find((x) => x.sku === l.sku) === l) issues.push(l.sku + " is listed twice and the lines disagree");
+    if (l.unit_price != null && !(Number.isFinite(l.unit_price) && l.unit_price >= 0)) issues.push("price of " + l.sku + " is not a number");
     else if (needPrice && l.unit_price != null && money(l.unit_price) !== money(p.price))
       issues.push(l.sku + " at EUR " + fmt(l.unit_price) + " but the price list says EUR " + fmt(p.price));
   });
@@ -371,13 +430,26 @@ function priced(lines, world) {
 // discounts, guarantees and delivery promises are never left to the model.
 function checkReply(text, facts) {
   if (!text) return "no draft";
-  const banned = [[/\b\d+ ?% ?(off|discount)\b|\bdiscount\b/i, "offers a discount"], [/\bguarantee/i, "makes a guarantee"],
+  const banned = [[/\b\d+ ?% ?(off|discount)\b|\bdiscount|\bpercent\b|\brabatt\b|\bfree of charge\b|\bfor free\b|\bno (extra )?charge\b/i, "offers a discount"], [/\bguarantee/i, "makes a guarantee"],
+    [/\brefund|\bmoney back\b|\bcompensat/i, "promises money back"],
+    [/\b(be there|arriv\w*|deliver\w*|ship\w*|with you)\b[^.!?]{0,30}\b(today|tonight|tomorrow|(this|next) week|(mon|tues|wednes|thurs|fri|satur|sun)day)\b/i, "promises a delivery date"],
     [/\bship (it )?today\b|\bwill arrive\b|\barrive (on|by)?\s*(mon|tue|wed|thu|fri|sat|sun)/i, "promises a delivery date"]];
   for (const [re, why] of banned) if (re.test(text)) return why;
   const allowed = new Set();
   facts.forEach((f) => String(f).replace(/,/g, "").match(/\d+(?:\.\d+)?/g)?.forEach((n) => allowed.add(String(+n))));
   const nums = (text.replace(/,/g, "").match(/\d+(?:\.\d+)?/g) || []).map((n) => String(+n));
   const stray = nums.filter((n) => !allowed.has(n));
+  const dates = (t) => {
+    const at = [], put = (d, m) => { const i = MONTHS.findIndex((x) => x.toLowerCase() === m.toLowerCase()); at.push(+d + " " + MONTHS[i]); };
+    t.replace(new RegExp("\\b(\\d{1,2})(?:st|nd|rd|th)?(?: of)? (" + MONTHS.join("|") + ")\\b", "gi"), (_, d, m) => put(d, m));
+    t.replace(new RegExp("\\b(" + MONTHS.join("|") + ") (\\d{1,2})\\b", "gi"), (_, m, d) => put(d, m));
+    t.replace(/\b\d{4}-(\d{2})-(\d{2})\b/g, (_, m, d) => { if (MONTHS[+m - 1]) at.push(+d + " " + MONTHS[+m - 1]); });
+    return at;
+  };
+  const known = facts.reduce((a, f) => a.concat(dates(String(f))), []), wrong = dates(text).find((d) => known.indexOf(d) < 0);
+  if (!stray.length && wrong) return "names " + wrong + ", which is not in the order data";
+  const link = (text.match(/\b(?:https?:\/\/|www\.)\S+/gi) || []).find((u) => !facts.some((f) => String(f).indexOf(u) >= 0));
+  if (link) return "has a link that is not in the order data";
   if (stray.length) return "states " + Array.from(new Set(stray)).join(", ") + ", which is not in the order data";
   return null;
 }
@@ -409,12 +481,13 @@ function decide(msg, screen, model, ctx, world) {
   if (!model || model.error) { out.route = "error"; out.issues.push(model ? model.error : "no model result"); return out; }
   out.type = model.type; out.confidence = model.confidence; out.summary = model.summary;
   if (typeof model.confidence !== "number" || !(model.confidence >= s.confidence_threshold)) { out.issues.push("model unsure (" + model.confidence + ")"); }
-  const f = model.fields || {}, customer = own(world.customers, msg.domain);
+  const f = readFields(model.fields, msg.received, out.issues), customer = own(world.customers, msg.domain);
   const isSystem = /^(no-?reply|mailer-daemon|notifications?)$/.test(msg.local);
   const safe = !out.issues.some((i) => /spoofed/.test(i));
   const proven = !msg.released || confirmed(msg);
   if (!proven && ["purchase_order", "order_change", "invoice", "payment_change"].indexOf(model.type) >= 0) out.issues.push(NOT_CONFIRMED);
   let facts = [], amount = null;
+  if (f.lines && model.type !== "order_change") f.lines = joinLines(f.lines);
   if (Array.isArray(f.lines)) out.items = f.lines.map((l) => ({ sku: String(l.sku), qty: l.qty }));
 
   if (model.type === "purchase_order") {
@@ -435,11 +508,11 @@ function decide(msg, screen, model, ctx, world) {
     if (msg.released && proven && f.ship_to) out.issues.push("delivery address to check: " + f.ship_to);
     amount = total;
     if (proven) out.record = { sheet: "Orders", key: f.po_number, row: { po: f.po_number, customer: customer ? customer.name : msg.domain, total: total, lines: (f.lines || []).length, requested: f.requested_date || "", status: (prior && prior.status) || "New", source: msg.message_id, items: formatItems(listed), ship_to: f.ship_to || (prior && prior.ship_to) || "" } };
-    const broken = /unknown product|bad quantity|not a number|no order lines|no valid PO|another customer|could not be read/;
+    const broken = /unknown product|bad quantity|not a number|can't be used|listed twice|no order lines|no valid PO|another customer|could not be read/;
     if (safe && proven && !out.issues.some((i) => broken.test(i))) {
       const plan = planOrder({ po: f.po_number, lines: f.lines, full: true, ship_to: f.ship_to, requested_date: f.requested_date, total: f.total }, prior, customer, world);
       if (!dup) plan.conflicts.filter((c) => c.id === "stock").forEach((c) => out.issues.push(c.text));
-      if (out.issues.length) out.plan = plan;
+      if (out.issues.length || ctx.settling) out.plan = plan;  // what held it back may be gone by the time a person settles it
     }
     if (!out.issues.length) {
       out.route = "orders";
@@ -489,7 +562,7 @@ function decide(msg, screen, model, ctx, world) {
     out.lookup = o || null;
     const waits = o ? null : (ctx.waiting || []).find((r) => r.po === f.po_number && r.customer === (customer && customer.name));
     if (waits) { out.route = "review"; if (!msg.released) out.waits_on = waits.mail; out.issues.push(f.po_number + " is still waiting for a decision"); }
-    else if (!o) { out.route = "review"; out.issues.push((f.po_number || "the order") + " is not in the Orders sheet"); }
+    else if (!o) { out.route = "review"; out.issues.push(f.po_number ? f.po_number + " is not in the Orders sheet" : "no order named in the email"); }
     else if (!customer || (o.customer && o.customer !== customer.name)) { out.route = "review"; out.lookup = null; out.issues.push(f.po_number + " is another customer's order; nothing was shared"); }
     else facts = [o.po, o.status, o.shipped || "", o.carrier || "", o.tracking || ""];
   } else if (model.type === "invoice") {
@@ -533,8 +606,8 @@ function decide(msg, screen, model, ctx, world) {
 }
 
 function greeting(msg) {
-  const name = String(msg.from).split("<")[0].trim().replace(/^Dr\.\s*/, "").split(" ")[0];
-  return name && !/^(reception|accounts|polar)$/i.test(name) ? "Hi " + name + "," : "Hello,";
+  const shown = shownName(msg.from), name = (/^[^,\s]+,\s*\S/.test(shown) ? shown.split(",")[1].trim() : shown).replace(/^Dr\.\s*/, "").split(" ")[0];  // "Petrov, Hana" is Hana
+  return name && !/@|=\?/.test(name) && !/^(reception|accounts|polar)$/i.test(name) ? "Hi " + name + "," : "Hello,";
 }
 
 // Plain, safe replies built only from checked data.
@@ -554,6 +627,6 @@ function template(out, msg, f, world) {
   return g + " thanks for your email.";
 }
 
-const api = { NOT_CONFIRMED, CHANNELS, closeError, trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
+const api = { shownName, realDate, greeting, NOT_CONFIRMED, CHANNELS, closeError, trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (typeof window !== "undefined") window.InboxCore = api;

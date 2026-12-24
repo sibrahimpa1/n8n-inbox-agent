@@ -16,6 +16,7 @@
   day.orders.forEach(function (o) { S.orders[o.po] = copy(o); });
   var OPEN = { awaiting: 1, review: 1, error: 1, quarantine: 1, not_sent: 1 };
 
+  var ruleNo = S.rules.length;  // counts up: a removed rule's number is not given to another one
   function now() { return start + Date.now() - opened; }
   function mails() { return D.emails.map(function (e) { return S.mail[e.id]; }).filter(Boolean); }
   function isOpen(m) { return !!OPEN[m.status]; }
@@ -25,22 +26,22 @@
   function orders() { return Object.keys(S.orders).map(function (k) { return S.orders[k]; }); }
   function world() { return Object.assign({}, W0, { customers: S.customers, blocked: S.blocked, rules: S.rules, settings: S.settings, stock: S.stock }); }
 
-  function context(id) {
+  function context(id, settling) {
     var requests = [], waiting = [];
     mails().forEach(function (m) {
       if (m.id === id || m.status !== "review" || emails[m.id].released) return;  // a let-in email is settled on its own
       if (m.request) requests.push(m.request);
       else if (m.type === "purchase_order" && m.record && m.record.key) waiting.push({ po: m.record.key, mail: m.id, customer: m.record.row.customer });
     });
-    return { orders: orders(), requests: requests, waiting: waiting };
+    return { orders: orders(), requests: requests, waiting: waiting, settling: settling };
   }
-  function decide(id) {
+  function decide(id, settling) {
     var msg = C.normalize(emails[id]), w = world();
-    return { msg: msg, d: C.decide(msg, C.prescreen(msg, [], w), S.mail[id].reading || D.answers[id], context(id), w) };
+    return { msg: msg, d: C.decide(msg, C.prescreen(msg, [], w), S.mail[id].reading || D.answers[id], context(id, settling), w) };
   }
   // The plan as things stand now, worked out for one choice.
   function settling(id, choice) {
-    var x = decide(id);
+    var x = decide(id, true);
     if (!x.d.plan) return null;
     var s = C.settle(x.d.plan, choice, x.msg, world());
     if (s.error) return null;
@@ -95,6 +96,8 @@
     note("undone", S.pending.label);
     S.pending = null;
   }
+  // Taking an email can't be undone, so undoing something else must not take it back.
+  function keep(fn) { fn(S.mail); if (S.pending) fn(S.pending.was.mail); }
   function left() { return S.pending ? Math.max(0, Math.ceil((S.pending.until - Date.now()) / 1000)) : 0; }
 
   function reply(m, text, original, approver) {
@@ -165,8 +168,8 @@
       var dom = S.mail[id].domain;
       act(dom + " blocked", function () { S.blocked.push(dom); S.mail[id].status = "resolved"; S.mail[id].resolved = { by: S.as, outcome: "blocked" }; note("domain.blocked", "domain:" + dom); });
     },
-    take: function (id) { S.mail[id].claim = { by: S.as, until: now() / 1000 + 60 * day.settings.claim_minutes }; S.mail[id].assigned = S.as; note("mail.claimed", "mail:" + id); },
-    drop: function (id) { S.mail[id].claim = null; note("mail.unclaimed", "mail:" + id); },
+    take: function (id) { keep(function (mail) { mail[id].claim = { by: S.as, until: now() / 1000 + 60 * day.settings.claim_minutes }; mail[id].assigned = S.as; }); note("mail.claimed", "mail:" + id); },
+    drop: function (id) { keep(function (mail) { mail[id].claim = null; }); note("mail.unclaimed", "mail:" + id); },
     hand: function (id, to) { act("Handed to " + person(to), function () { S.mail[id].claim = null; S.mail[id].assigned = to; note("mail.handed_over", "mail:" + id, to); }); },
     deal: function () {
       var who = shift().plan.who;
@@ -174,7 +177,7 @@
     },
     away: function (u, on) {
       S.away = S.away.filter(function (x) { return x !== u; }).concat(on ? [u] : []);
-      if (on) mails().forEach(function (m) { if (m.claim && m.claim.by === u) m.claim = null; });
+      if (on) keep(function (mail) { Object.keys(mail).forEach(function (id) { if (mail[id].claim && mail[id].claim.by === u) mail[id].claim = null; }); });
       note(on ? "shift.away" : "shift.back", "user:" + u);
     },
     bulk: function () {
@@ -202,7 +205,7 @@
       var at = S.rules.map(function (x) { return x.id; }).indexOf(r.id);
       act("Rule saved", function () {
         var x = Object.assign({}, r, { state: state, n: (r.n || 0) + 1, by: S.as });
-        if (at < 0) { x.id = "R-" + (S.rules.length + 1); S.rules.push(x); } else S.rules[at] = x;
+        if (at < 0) { x.id = "R-" + ++ruleNo; S.rules.push(x); } else S.rules[at] = x;
         note("rule." + state, "rule:" + x.id, x.name);
       });
       return at < 0 ? S.rules[S.rules.length - 1].id : r.id;

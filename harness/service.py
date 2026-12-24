@@ -332,6 +332,8 @@ class Service(InboxDesk, Desk):
             p = job["payload"]
             if job["kind"] == "mail.process":
                 r = self.s.get("mail", p["mail"])
+                if r is not None and what == "retry" and r.get("resolved"):
+                    raise Conflict(f"{p['mail']} was dealt with by hand; drop the job instead")
                 if r is not None and what == "retry":
                     self.s.put("mail", p["mail"], dict({k: v for k, v in r.items() if not k.startswith("_")}, route="retrying"), status="retrying")
             if job["kind"] == "draft.send":

@@ -9,7 +9,7 @@ const req = JSON.parse(fs.readFileSync(0, "utf8"));
 function decide() {
   const msg = C.normalize(req.email);
   const screen = C.prescreen(msg, [], req.world);
-  const ctx = { orders: req.orders || [], requests: req.requests || [], waiting: req.waiting || [] };
+  const ctx = { orders: req.orders || [], requests: req.requests || [], waiting: req.waiting || [], settling: req.op === "settle" };
   return { msg: msg, decision: C.decide(msg, screen, req.model, ctx, req.world) };
 }
 const ops = {

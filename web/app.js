@@ -11,7 +11,7 @@
   function n(c, one, many) { return c + " " + (c === 1 ? one : many || one + "s"); }
   function hhmm(t) { return new Date(typeof t === "number" ? t : Date.parse(t)).toISOString().slice(11, 16); }
   function when(iso) { var today = new Date(K.now()).toISOString().slice(0, 10); return iso.slice(0, 10) === today ? hhmm(iso) : C.day(iso) + ", " + hhmm(iso); }
-  function name(from) { return String(from).split("<")[0].trim() || from; }
+  function name(from) { return C.shownName(from) || C.domainOf(from).address; }
   function up(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
   function say(t) { var el = $("#say"); el.textContent = t; el.className = "on"; clearTimeout(say.t); say.t = setTimeout(function () { el.className = ""; }, 3200); }
   function span(min) { var m = Math.abs(Math.round(min)); return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + m % 60 + " min" : ""); }

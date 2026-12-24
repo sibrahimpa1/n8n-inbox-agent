@@ -183,6 +183,8 @@ class InboxDesk:
         email = dict(email, id=mid, received=as_utc(email["received"]) if email.get("received") else iso_z(self.s.clock()),
                      headers=email.get("headers") or {}, text=email.get("text") or "",
                      attachments=[{k: v for k, v in a.items() if k != "dropped"} for a in email.get("attachments") or []])
+        if not 946684800 <= ts(email["received"]) <= self.s.clock() + 300:  # the Date header is the sender's: 2099 would sort a complaint to the end of the pile for good
+            email["received"] = iso_z(self.s.clock())
         email.pop("released", None)  # only the lead lets mail in, never the mail itself
         email = core("clean", email=email)["email"]  # card and account numbers go before the database sees the text
         with self.s.tx():  # stored, queued and audited together, so a crash can't leave mail nobody will read
@@ -295,7 +297,12 @@ class InboxDesk:
         if job["kind"] == "mail.process":
             mid = job["payload"]["mail"]
             e = self.s.get("emails", mid)
-            self._save_mail({k: v for k, v in e.items() if not k.startswith("_")}, {}, {"route": "error", "issues": [error], "flags": [], "draft": None})
+            e = {k: v for k, v in e.items() if not k.startswith("_")}
+            try:
+                m = core("screen", email=e, seen=[], world=self._world())["msg"]  # who wrote and what, so a person can answer it by hand
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                m = {"text": e["text"]}
+            self._save_mail(e, m, {"route": "error", "issues": [error], "flags": [], "draft": None})
             self.emit("error.parked", {"mail": mid, "job": job["id"], "error": error}, f"{mid}:{job['id']}")
         if job["kind"] == "draft.send":  # an approved reply that never left must not look sent, or stay "approved" in silence
             with self.s.tx():
@@ -524,6 +531,10 @@ class InboxDesk:
         r["resolved"] = {"by": who, "outcome": outcome, "note": note, "at": self.s.clock()}
         with self.s.tx():
             v = self._put_mail(r, status="resolved")
+            if r["route"] == "error":  # done by hand: trying the parked job again would log the order and answer a second time
+                for j in self.jobs.list("dead", limit=100000):
+                    if j["kind"] == "mail.process" and j["payload"]["mail"] == mid:
+                        self.jobs.drop(j["id"], who)
             self.audit.record(who, "review.resolved", f"mail:{mid}", {"outcome": outcome, "note": note}, role=self._role(who))
         return {"mail": mid, "version": v, "suggestions": [s["id"] for s in self.suggestions(who) if s["status"] == "open"]}
 
