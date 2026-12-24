@@ -135,8 +135,8 @@ def test_two_processes_never_run_the_same_job_or_fork_the_audit_chain(tmp_path):
 def test_two_processes_can_create_the_database_together(tmp_path):
     p = str(tmp_path / "new.db")
     code = "from harness.platform.store import Store; import sys; Store(sys.argv[1])"
-    procs = [subprocess.Popen([sys.executable, "-c", code, p], cwd=ROOT, stderr=subprocess.PIPE) for _ in range(4)]
-    assert [(x.communicate()[1], x.returncode) for x in procs] == [(b"", 0)] * 4
+    procs = [subprocess.Popen([sys.executable, "-c", code, p], cwd=ROOT, stderr=subprocess.PIPE) for _ in range(12)]
+    assert [(x.communicate()[1], x.returncode) for x in procs] == [(b"", 0)] * 12
 
 
 def test_a_transaction_keeps_all_or_nothing(tmp_path):

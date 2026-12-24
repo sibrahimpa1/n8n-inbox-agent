@@ -63,10 +63,21 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=15)
         self.db.row_factory = sqlite3.Row
         if path != ":memory:":
-            self.db.execute("PRAGMA journal_mode=WAL")
+            self._wal()
         self.lock = threading.RLock()
         self._depth = 0
         self.migrate()
+
+    def _wal(self):
+        """Switching a new file to WAL ignores the busy timeout, so when two processes create it together one is
+        told "locked" at once. Try again for as long as the timeout would have waited."""
+        for left in range(300, -1, -1):
+            try:
+                return self.db.execute("PRAGMA journal_mode=WAL").fetchone()
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or not left:
+                    raise
+                time.sleep(0.05)
 
     @contextlib.contextmanager
     def tx(self):
