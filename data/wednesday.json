@@ -181,6 +181,30 @@
      "text": "PURCHASE ORDER PO-2026-1214\nLakeside Family Clinic\nCMP-A2-4G  30 x 27.90 = 837.00\nTOTAL EUR 837.00\nRequested delivery: 2026-12-08"
     }
    ]
+  },
+  {
+   "id": "W-14",
+   "message_id": "<w14@lakeside-clinic.example>",
+   "from": "Dr. Amira Celik <amira@lakeside-clinic.example>",
+   "subject": "Tracking for PO-2026-1188",
+   "received": "2026-11-25T10:05:00Z",
+   "headers": {
+    "Authentication-Results": "mx.northvale-supply.example; spf=pass smtp.mailfrom=lakeside-clinic.example; dkim=pass header.d=lakeside-clinic.example; dmarc=pass header.from=lakeside-clinic.example"
+   },
+   "text": "Has PO-2026-1188 left yet? Could you send me the tracking number?\n\nAmira",
+   "attachments": []
+  },
+  {
+   "id": "W-15",
+   "message_id": "<w15@cedar-family-dental.example>",
+   "from": "Mark Ivers <mark@cedar-family-dental.example>",
+   "subject": "Price for composite and masks",
+   "received": "2026-11-25T10:08:00Z",
+   "headers": {
+    "Authentication-Results": "mx.northvale-supply.example; spf=pass smtp.mailfrom=cedar-family-dental.example; dkim=pass header.d=cedar-family-dental.example; dmarc=pass header.from=cedar-family-dental.example"
+   },
+   "text": "What would 8 syringes of the A2 composite and 6 boxes of level 2 masks cost us?\n\nMark",
+   "attachments": []
   }
  ],
  "answers": {
@@ -226,6 +250,26 @@
    "fields": {
     "po_number": "PO-2026-1205",
     "ship_to": "5 Mill Street"
+   },
+   "reply": null
+  },
+  "W-04": {
+   "type": "order_change",
+   "confidence": 0.93,
+   "summary": "Asks to send PO-2026-1201 to another address.",
+   "fields": {
+    "po_number": "PO-2026-1201",
+    "lines": [],
+    "ship_to": "Unit 9 Dock Road"
+   },
+   "reply": null
+  },
+  "W-05": {
+   "type": "invoice",
+   "confidence": 0.82,
+   "summary": "Says an invoice is overdue, gives no amount.",
+   "fields": {
+    "invoice_number": "INV-88590"
    },
    "reply": null
   },
@@ -345,6 +389,36 @@
     ]
    },
    "reply": "Hello, thank you for PO-2026-1214 (1 line, EUR 837.00). We've logged it and will confirm dispatch for your requested date of 2026-12-08."
+  },
+  "W-14": {
+   "type": "order_status",
+   "confidence": 0.96,
+   "summary": "Asks for the tracking number of PO-2026-1188.",
+   "fields": {
+    "po_number": "PO-2026-1188"
+   },
+   "reply": "Hi Amira, PO-2026-1188 shipped on 2026-11-18 with Polar Logistics, tracking PL7731940377."
+  },
+  "W-15": {
+   "type": "quote_request",
+   "confidence": 0.94,
+   "summary": "Wants prices for 8 composite syringes and 6 boxes of masks.",
+   "fields": {
+    "lines": [
+     {
+      "sku": "CMP-A2-4G",
+      "qty": 8,
+      "unit_price": null
+     },
+     {
+      "sku": "MSK-L2-50",
+      "qty": 6,
+      "unit_price": null
+     }
+    ],
+    "customer_ask": null
+   },
+   "reply": "Hi Mark, 8 x Composite A2 syringe 4 g at EUR 27.90 and 6 x Level 2 masks, box of 50 at EUR 11.20. Total EUR 290.40 excluding VAT."
   }
  }
 }

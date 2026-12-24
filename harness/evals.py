@@ -65,7 +65,7 @@ if __name__ == "__main__":
 
 def run_service():
     """The run API's inbox against the n8n workflow: same route for every morning email, and on the
-    recorded day nothing leaves without a person, nothing leaves after an undo, and nothing unsafe is accepted."""
+    sample day nothing leaves without a person, nothing leaves after an undo, and nothing unsafe is accepted."""
     from .service import demo_run
 
     r = replay(DEFAULT_FAILURES)

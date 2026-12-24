@@ -115,14 +115,14 @@ def test_signed_webhook_once_and_refusals(env):
 
 def test_model_down_parks_the_mail_until_the_operator_retries(env):
     c, svc = env
-    svc.adapters["claude"].recorded["E-24"] = {"error": "HTTP 529"}
+    svc.adapters["claude"].answers["E-24"] = {"error": "HTTP 529"}
     feed(c, svc, "E-24")
     for _ in range(6):
         c.t += 600
         svc.jobs.run_due()
     assert svc.mail_detail("tom", "E-24")["route"] == "error"
     from harness.inbox import RETRY_E24
-    svc.adapters["claude"].recorded["E-24"] = RETRY_E24
+    svc.adapters["claude"].answers["E-24"] = RETRY_E24
     job = svc.jobs.list("dead")[0]["id"]
     with pytest.raises(Forbidden):
         svc.error_action("mia", job, "retry")
@@ -305,7 +305,7 @@ def test_api_webhook_refuses_forged_mail(env):
     assert api.post("/api/hooks/inbox", content=body, headers=h).json()["duplicate"] is False
 
 
-# ---------- the recorded day ----------
+# ---------- the answers day ----------
 def test_demo_day_is_consistent():
     svc = demo_run()
     snap = svc.snapshot()
@@ -320,10 +320,10 @@ def test_demo_day_is_consistent():
 
 
 def test_live_page_carries_round_two():
-    """The published demo shows the new parts: rail, bulk preview, undo, learned suggestion, ops, tour, service eval."""
+    """The published demo shows the rack, bulk preview, undo, customer suggestion, alerts and the service checks."""
     from harness.replay import ROOT
 
     html = (ROOT / "site" / "index.html").read_text()
-    for needle in ('class="rail"', "bulkPanel", "undoBar", "Learned from reviewers", "function ops()", "mailroom.tour.v2", "service-eval", "lindenhof-dental.example", "complaints.cluster"):
+    for needle in ('class="holes"', "bulk-go", "undoBar", " as a customer?", "cluster_alerts", "service-eval", "lindenhof-dental.example", "complaints.cluster"):
         assert needle in html, needle
     assert '"service": {' in html or '"service":{' in html

@@ -506,7 +506,7 @@ def signed(svc, email, at=None, secret=None, event=None):
     return h, body
 
 
-def _inbox_day(svc, clock, set_clock, tick):
+def _inbox_day(svc, clock, set_clock, tick, apply=True):
     """Tuesday 24 November at orders@: the morning's mail and an afternoon with a new practice and more damaged boxes."""
     from .inbox import RETRY_E24, load, ts
 
@@ -515,7 +515,7 @@ def _inbox_day(svc, clock, set_clock, tick):
     svc.subscribe("lena", "https://ops.northvale.example/hooks/mailroom", ["review.needed", "error.parked", "complaints.cluster", "draft.overdue"])
     svc.adapters["webhooks"].failing["https://ops.northvale.example/hooks/mailroom"] = 1
     svc.create_key("lena", "n8n", "n8n inbox workflow")
-    svc.adapters["claude"].recorded["E-24"] = {"error": "HTTP 529 overloaded_error from api.anthropic.com"}
+    svc.adapters["claude"].answers["E-24"] = {"error": "HTTP 529 overloaded_error from api.anthropic.com"}
     actions = [
         ("2026-11-24T09:30:00Z", "bulk"), ("2026-11-24T09:30:20Z", "undo"), ("2026-11-24T09:40:00Z", "edit"),
         ("2026-11-24T10:05:00Z", "lead"), ("2026-11-24T12:15:00Z", "api_back"), ("2026-11-24T11:30:00Z", "review"),
@@ -567,7 +567,7 @@ def _inbox_day(svc, clock, set_clock, tick):
                 if r["draft"]["approver"] == "lead":
                     svc.approve("tom", r["id"], expect=r["version"])
         elif x == "api_back":
-            svc.adapters["claude"].recorded["E-24"] = RETRY_E24
+            svc.adapters["claude"].answers["E-24"] = RETRY_E24
             for j in svc.jobs.list("dead"):
                 try:
                     svc.error_action("mia", j["id"], "retry")
@@ -581,7 +581,7 @@ def _inbox_day(svc, clock, set_clock, tick):
         elif x == "accept":
             for mid in ("A-01", "A-02"):
                 svc.resolve("tom", mid, "accepted", "New practice, signed up by phone on Friday.", expect=svc.mail_version(mid))
-        elif x == "apply":
+        elif x == "apply" and apply:
             svc.apply_suggestion("tom", "add-customer:lindenhof-dental.example", name="Lindenhof Dental")
         for _ in range(3):
             svc.jobs.run_due()
@@ -593,7 +593,7 @@ def _inbox_day(svc, clock, set_clock, tick):
             tick(120)
 
 
-def demo_run(path=":memory:"):
+def demo_run(path=":memory:", apply=True):
     """Tuesday's mail through the inbox service, then a morning of library runs from n8n, Make and
     Zapier: duplicates absorbed, a HubSpot rate limit that recovers, an expired QuickBooks token that
     parks a bill in the error queue until the operator reconnects it, a viewer refused, and a report
@@ -607,7 +607,7 @@ def demo_run(path=":memory:"):
     token = lambda n: "".join(rnd.choice("abcdefghijkmnopqrstuvwxyz23456789") for _ in range(n))  # noqa: E731
     svc = Service(Store(path, clock=lambda: clock[0]), token=token)
     tick = lambda s: clock.__setitem__(0, clock[0] + s)  # noqa: E731
-    _inbox_day(svc, clock, lambda t: clock.__setitem__(0, max(clock[0], t)), tick)
+    _inbox_day(svc, clock, lambda t: clock.__setitem__(0, max(clock[0], t)), tick, apply)
 
     clock[0] = 1795593600.0  # 2026-11-25 08:00 UTC
     svc.adapters["hubspot"].fail_next(2, ConnectionError("HubSpot 429: too many requests"))
@@ -632,12 +632,12 @@ def demo_run(path=":memory:"):
     return svc
 
 
-def demo_wednesday(svc=None):
+def demo_wednesday(svc=None, apply=True):
     """Wednesday morning on top of the day before: order changes, senders that don't add up and files nobody should open.
     Everything still waits for a person when it ends, at 10:15."""
     from .inbox import load, ts
 
-    svc = svc or demo_run()
+    svc = svc or demo_run(apply=apply)
     clock = [svc.s.clock()]
     svc.s.clock = svc.limits.clock = lambda: clock[0]
     # The first half hour goes to what Tuesday left: replies, questions and one short order. Oakridge's price stays open.
@@ -655,6 +655,7 @@ def demo_wednesday(svc=None):
         svc.inbox_webhook(*signed(svc, e, event=f"wed-{n}"))
         svc.jobs.run_due()
     clock[0] = max(clock[0], ts(svc.base_world["now"]))
+    svc.claim("ivo", "W-02")
     svc.schedule()
     svc.jobs.run_due()
     svc.demo_clock = clock

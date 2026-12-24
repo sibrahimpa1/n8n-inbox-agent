@@ -1,578 +1,447 @@
 (function () {
   "use strict";
-  var D = window.MAILROOM, C = window.InboxCore, P = window.InboxPipeline;
-  var W0 = D.world;
-  var USERS = W0.users;
-  var ROUTES = {
-    orders: ["Orders", "#0f5257"], quotes: ["Quotes", "#4a3a8c"], support: ["Support", "#e8701a"], status: ["Order status", "#2c5e8a"],
-    accounts: ["Accounts", "#8a7428"], review: ["Needs a person", "#6b2d5c"], error: ["Errors", "#b23a2b"],
-    done: ["No action", "#9a968c"], archived: ["Archived", "#9a968c"], skipped: ["Skipped", "#9a968c"],
-  };
-  var S = {
-    as: "mia", settings: JSON.parse(JSON.stringify(W0.settings)), overrides: {}, drafts: {}, resolved: {}, log: [], extra: {}, dismissed: {}, bulk: null, pending: null,
-    route: "inbox", folder: "all", mail: null, node: null, sheet: "Orders",
-  };
-  var R = [];
+  var D = window.MAILROOM, K = window.Desk, S = K.S, C = window.InboxCore, W0 = D.world;
+  var V = { view: "mail", slot: "todo", id: null, pane: false, choice: {}, text: {}, bulk: false, po: null, ordersTab: "cases", rule: null, arg: null, q: "" };
 
+  // ---------- small things ----------
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function $(s) { return document.querySelector(s); }
-  function hhmm(iso) { return iso ? iso.slice(11, 16) : ""; }
-  function fromName(f) { return String(f).split("<")[0].trim() || f; }
-  function slug(n) { return n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); }
-  function byId(id) { return R.filter(function (r) { return r.id === id; })[0]; }
-  function email(id) { return D.emails.filter(function (e) { return e.id === id; })[0]; }
-  function isLead() { return USERS[S.as].role === "lead"; }
-  function toast(t) { var el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(function () { el.classList.remove("show"); }, 2300); }
-  function tag(route) { var r = ROUTES[route] || [route]; return '<span class="tag t-' + route + '">' + esc(r[0]) + "</span>"; }
-  function log(what) { S.log.unshift({ who: USERS[S.as].name, what: what, at: new Date().toTimeString().slice(0, 5) }); }
-
-  var SV = D.runs;
-  function world(extra) {
-    return Object.assign({}, W0, { settings: S.settings, customers: Object.assign({}, W0.customers, S.extra, extra || {}) });
+  function eur(n) { return "EUR " + Number(n).toFixed(2); }
+  function n(c, one, many) { return c + " " + (c === 1 ? one : many || one + "s"); }
+  function hhmm(t) { return new Date(typeof t === "number" ? t : Date.parse(t)).toISOString().slice(11, 16); }
+  function when(iso) { var today = new Date(K.now()).toISOString().slice(0, 10); return iso.slice(0, 10) === today ? hhmm(iso) : C.day(iso) + ", " + hhmm(iso); }
+  function name(from) { return String(from).split("<")[0].trim() || from; }
+  function say(t) { var el = $("#say"); el.textContent = t; el.className = "on"; clearTimeout(say.t); say.t = setTimeout(function () { el.className = ""; }, 3200); }
+  function span(min) { var m = Math.abs(Math.round(min)); return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + m % 60 + " min" : ""); }
+  function due(left) { return left < 0 ? '<span class="late">' + span(left) + " late</span>" : "<span>" + span(left) + " left</span>"; }
+  function btn(label, act, o) {
+    o = o || {};
+    return '<button type="button" class="btn' + (o.main ? " main" : "") + '" data-act="' + act + '"' + (o.id != null ? ' data-id="' + esc(o.id) + '"' : "") + (o.off ? " disabled" : "") + ">" + esc(label) + "</button>";
   }
-  function rec() { return Object.assign({}, D.recorded, S.overrides); }
-  function compute() {
-    R = P.runInbox(D.emails, rec(), world(), { failures: D.failures });
-    R.forEach(function (r) {
-      var done = S.resolved[r.id];  // a decision a person made stays as it was decided
-      if (done) { r.route = done.snap.route; r.issues = done.snap.issues; r.flags = done.snap.flags; r.draft = null; r.record = done.snap.record; }
-    });
-    R.forEach(function (r) {
-      if (r.draft && !S.drafts[r.id]) S.drafts[r.id] = { state: "awaiting approval", text: r.draft.text };
-      if (r.draft && S.drafts[r.id] && S.drafts[r.id].base !== r.draft.text) { S.drafts[r.id].text = S.drafts[r.id].edited ? S.drafts[r.id].text : r.draft.text; S.drafts[r.id].base = r.draft.text; }
-    });
-  }
+  function empty(title, text) { return '<div class="empty"><h2>' + esc(title) + "</h2>" + (text ? "<p>" + text + "</p>" : "") + "</div>"; }
 
-  function folderOf(r) { return r.route; }
-  function inFolder(r, f) {
-    if (f === "all") return true;
-    if (f === "drafts") return r.draft && S.drafts[r.id] && S.drafts[r.id].state === "awaiting approval";
-    if (f === "skipped") return r.route === "skipped" || r.route === "archived" || r.route === "done";
-    return r.route === f;
+  // ---------- the rack ----------
+  var SLOTS = [["todo", "To do"], ["held", "Held"], ["review", "To decide"], ["drafts", "Replies"], ["orders", "Orders"], ["quotes", "Quotes"], ["support", "Support"], ["status", "Tracking"], ["accounts", "Invoices"], ["error", "Failed"], ["skipped", "Skipped"], ["all", "All mail"]];
+  var PLACES = { orders: "Logged in Orders", quotes: "Quote in HubSpot", support: "Ticket opened", status: "Order looked up", accounts: "Sent to accounts", review: "Needs a decision", error: "Failed", done: "Nothing to do", archived: "Archived", skipped: "Skipped", quarantine: "Held" };
+  function slotName(s) { return SLOTS.filter(function (x) { return x[0] === s; })[0][1]; }
+  function inSlot(m, s) {
+    if (s === "all") return true;
+    if (s === "held") return m.status === "quarantine";
+    if (s === "review") return m.status === "review";
+    if (s === "drafts") return m.status === "awaiting";
+    if (s === "skipped") return /^(skipped|archived|done)$/.test(m.route);
+    return m.route === s;
   }
-
-  // ---------- routing ----------
-  function parse() {
-    var h = location.hash.replace(/^#/, ""), q = "";
-    if (h.indexOf("?") >= 0) { q = h.split("?")[1]; h = h.split("?")[0]; }
-    var as = (q.match(/as=(\w+)/) || [])[1];
-    if (as && USERS[as]) S.as = as;
-    if (/bulk=1/.test(q)) S.bulk = true;
-    var acc = (q.match(/accept=([\w,-]+)/) || [])[1];
-    if (acc) acc.split(",").forEach(function (id) { var r = byId(id); if (r && r.route === "review" && !S.resolved[id]) resolveMail(r, "accepted"); });
-    var p = (h || "inbox").split("/");
-    S.route = p[0];
-    S.arg = p[1];
-    if (p[0] === "inbox") { S.folder = p[1] || S.folder || "all"; S.mail = S.mail && inFolder(byId(S.mail), S.folder) ? S.mail : null; }
-    if (p[0] === "mail") { S.route = "inbox"; S.mail = p[1]; if (!inFolder(byId(p[1]), S.folder)) S.folder = "all"; }
-    if (p[0] === "node") { S.route = "workflow"; S.node = p.slice(1).join("/"); }
-    if (p[0] === "workflow") S.node = S.node || null;
-    if (p[0] === "sheets" && p[1]) S.sheet = decodeURIComponent(p[1]);
+  function queue() {
+    var sh = K.shift().items, items = {};
+    if (V.slot === "todo") return sh.map(function (x) { return { m: S.mail[x.id], x: x }; });
+    sh.forEach(function (x) { items[x.id] = x; });
+    return K.mails().filter(function (m) { return inSlot(m, V.slot); }).reverse().map(function (m) { return { m: m, x: items[m.id] }; }).sort(function (a, b) { return a.x && b.x ? sh.indexOf(a.x) - sh.indexOf(b.x) : (a.x ? 0 : 1) - (b.x ? 0 : 1); });
   }
-
-  // ---------- the sorting rack (navigation) ----------
-  var FOLDERS = [["all", "All mail"], ["drafts", "Drafts"], ["orders", "Orders"], ["quotes", "Quotes"], ["support", "Support"], ["status", "Order status"], ["accounts", "Accounts"], ["review", "Needs a person"], ["error", "Errors"], ["skipped", "Skipped"]];
-  function rail() {
-    var awaiting = R.filter(function (r) { return r.draft && S.drafts[r.id].state === "awaiting approval"; }).length;
-    var review = R.filter(function (r) { return r.route === "review" && !S.resolved[r.id]; }).length;
-    var sugg = suggestions().filter(function (x) { return x.status === "open"; }).length;
-    var slots = FOLDERS.map(function (f) {
-      var n = R.filter(function (r) { return inFolder(r, f[0]); }).length;
-      var col = f[0] === "all" ? "#f6f4ef" : f[0] === "drafts" ? "#7fd1a0" : (ROUTES[f[0]] || [0, "#9a968c"])[1];
-      var on = S.route === "inbox" && S.folder === f[0];
-      return '<a class="slot' + (on ? " on" : "") + (n ? "" : " empty") + '" href="#inbox/' + f[0] + '" style="--c:' + col + '"><b>' + n + "</b><span>" + f[1] + "</span></a>";
+  function rack() {
+    var sh = K.shift(), late = {};
+    sh.items.forEach(function (x) { if (x.left < 0) late[x.id] = 1; });
+    var holes = SLOTS.map(function (s) {
+      var list = s[0] === "todo" ? sh.items.map(function (x) { return S.mail[x.id]; }) : K.mails().filter(function (m) { return inSlot(m, s[0]); });
+      var red = list.filter(function (m) { return late[m.id]; }).length, on = V.view === "mail" && V.slot === s[0], slivers = "";
+      for (var i = 0; i < Math.min(list.length, 9); i++) slivers += '<i class="' + (i < red ? "r" : "") + '"></i>';
+      return '<a class="hole' + (on ? " on" : "") + '" href="#inbox/' + s[0] + '"' + (on ? ' aria-current="page"' : "") + ' aria-label="' + s[1] + ", " + n(list.length, "email") + (red ? ", " + red + " late" : "") + '"><span class="in" aria-hidden="true">' + slivers + '</span><span class="lab"><b>' + s[1] + "</b><em>" + list.length + "</em></span></a>";
     }).join("");
-    var nav = [["Work", [["approvals", "Approvals", awaiting], ["review", "Review", review + sugg]]],
-      ["Automation", [["workflow", "n8n workflow"], ["sheets", "Sheets & CRM"], ["library", "Workflow library"], ["runs", "Run API"]]],
-      ["Quality & admin", [["evals", "Evals"], ["ops", "Ops"], ["settings", "Settings"]]]];
-    return '<nav class="rail" aria-label="Mailroom"><div class="brand"><span class="stamp">@</span><div>Mailroom<small>' + esc(W0.inbox) + '</small></div></div><div class="rack" id="rack">' + slots + "</div>" +
-      nav.map(function (g) { return '<div class="rgroup"><h4>' + g[0] + "</h4>" + g[1].map(function (t) { return '<a href="#' + t[0] + '" class="' + (S.route === t[0] ? "on" : "") + '">' + t[1] + (t[2] ? '<span class="n">' + t[2] + "</span>" : "") + "</a>"; }).join("") + "</div>"; }).join("") +
-      '<div class="rfoot"><label for="as">Signed in as</label><select id="as">' + Object.keys(USERS).map(function (u) {
-        return '<option value="' + u + '"' + (u === S.as ? " selected" : "") + ">" + esc(USERS[u].name) + " · " + esc(USERS[u].title) + "</option>";
-      }).join("") + '</select><button class="linkbtn" data-tour="1">Take the tour</button><div class="keys"><span class="kbd">j</span><span class="kbd">k</span> mail · <span class="kbd">a</span> approve · <span class="kbd">g</span><span class="kbd">w</span> workflow</div></div></nav>';
+    var nav = [["mail", "#inbox", "Mail"], ["orders", "#orders", "Orders"], ["shift", "#shift", "Shift"], ["rules", "#rules", "Rules"], ["workflows", "#workflow", "Workflows"], ["admin", "#admin", "Admin"]];
+    return '<header class="wall"><div class="top"><a class="brand" href="#inbox/todo">Mailroom</a><label class="who"><span class="sr">Signed in as</span><select id="as" data-k="as">' + Object.keys(W0.users).map(function (u) {
+      return '<option value="' + u + '"' + (u === S.as ? " selected" : "") + ">" + esc(W0.users[u].name) + (W0.users[u].role === "lead" ? ", lead" : "") + "</option>"; }).join("") + "</select></label></div>" +
+      '<nav class="holes" aria-label="Mail slots">' + holes + "</nav>" +
+      '<nav class="nav" aria-label="Main">' + nav.map(function (x) { return '<a href="' + x[1] + '"' + (V.view === x[0] ? ' class="on" aria-current="page"' : "") + ">" + x[2] + "</a>"; }).join("") + "</nav>" +
+      '<p class="demo">Demo data. <a href="https://github.com/sibrahimpa1/n8n-inbox-agent">Code on GitHub</a></p></header>';
   }
 
-  // ---------- inbox ----------
-  function inbox() {
-    var fname = (FOLDERS.filter(function (f) { return f[0] === S.folder; })[0] || FOLDERS[0])[1];
-    var h = "";
-    var list = R.filter(function (r) { return inFolder(r, S.folder); });
-    h += '<div class="list" role="list"><div class="lhead"><b>' + esc(fname) + "</b><span>" + list.length + " · Monday 24 November</span></div>" + (list.length ? list.map(function (r) {
-      var e = email(r.id), d = S.drafts[r.id];
-      return '<a role="listitem" class="row' + (S.mail === r.id ? " on" : "") + '" href="#mail/' + r.id + '"><div class="r1"><span class="from">' + esc(fromName(e.from)) + '</span><span class="time">' + hhmm(e.received) + '</span></div><div class="subj">' + esc(e.subject) + '</div><div class="meta">' + tag(r.route) +
-        (d && r.draft ? '<span class="tag t-draft">' + (d.state === "awaiting approval" ? "draft · " + r.draft.approver : d.state) + "</span>" : "") +
-        (r.flags.some(function (f) { return /imitates|removed/.test(f); }) ? '<span class="tag t-flag">security</span>' : "") + "</div></a>";
-    }).join("") : '<div class="empty"><h2>Nothing here</h2><p>This folder is empty right now.</p></div>') + "</div>";
-    h += '<section class="read">' + (S.mail ? mailView(byId(S.mail)) : '<div class="empty"><h2>Pick an email</h2><p>Every email that reached orders@ on Monday, with what the n8n workflow did to it. Start with <a href="#mail/E-01">the first purchase order</a> or the <a href="#inbox/drafts">drafts waiting for approval</a>.</p></div>') + "</section>";
-    return '<div class="body">' + h + "</div>";
+  // ---------- mail ----------
+  function need(m) {
+    if (m.status === "quarantine") return m.trust.reasons.some(function (r) { return r.id === "file"; }) ? "Unsafe file" : "Sender not proven";
+    if (m.status === "review") {
+      if (m.type === "order_change") return "Order change";
+      if (risky(m)) return "Doubtful sender";
+      if (m.waits_on) return "Waits for an order";
+      if (m.plan) return { price: "Price differs", stock: "Not enough stock", total: "Total is wrong", customer: "New customer" }[(m.plan.conflicts[0] || {}).id] || "Order to settle";
+      return m.question ? "Question to ask" : "Needs a decision";
+    }
+    if (m.status === "awaiting") return "Reply to approve";
+    if (m.resolved) return { settled: "Settled", asked: "Question sent", handled: "Handled", accepted: "Accepted", blocked: "Kept out", not_for_us: "Not for us" }[m.resolved.outcome];
+    if (m.draft) return { sent: "Reply sent", approved: "Reply leaving", discarded: "Draft discarded" }[m.draft.state] || m.draft.state;
+    return PLACES[m.route];
+  }
+  function row(q) {
+    var m = q.m, x = q.x, o = K.holder(m) || (x && (m.assigned || m.assign));
+    return '<li><a class="row' + (m.id === V.id ? " on" : "") + '" href="#mail/' + m.id + '" data-k="row-' + m.id + '"' + (m.id === V.id ? ' aria-current="true"' : "") + '><span class="l1"><b>' + esc(name(m.from)) + "</b>" + (x ? due(x.left) : "<span>" + when(m.received) + "</span>") +
+      '</span><span class="l2">' + esc(m.subject) + '</span><span class="l3"><span>' + esc(need(m)) + "</span>" + (o ? "<span>" + esc(K.person(o)) + "</span>" : "") + "</span></a></li>";
+  }
+  function mailPage() {
+    var list = queue(), title = slotName(V.slot), m = V.id && own(S.mail, V.id) && S.mail[V.id];
+    var pick = '<label class="pick"><span class="sr">Slot</span><select id="slot" data-k="slot">' + SLOTS.map(function (s) { return '<option value="' + s[0] + '"' + (s[0] === V.slot ? " selected" : "") + ">" + s[1] + "</option>"; }).join("") + "</select></label>";
+    return '<div class="mail' + (V.pane ? " reading" : "") + '"><section class="queue" aria-label="' + title + '"><div class="qh"><h2>' + title + "</h2>" + pick + "<span>" + n(list.length, "email") + "</span></div>" + (V.slot === "drafts" ? bulk() : "") +
+      (list.length ? "<ul>" + list.map(row).join("") + "</ul>" : empty("Nothing here", V.slot === "todo" ? "Every email has been dealt with." : "")) + '</section><section class="desk" aria-label="Email">' + (m ? letter(m) : V.id ? empty("No such email", '<a href="#inbox/todo">Back to the list</a>') : empty("Nothing to open")) + "</section></div>";
+  }
+  function bulk() {
+    var p = K.bulk();
+    if (!V.bulk) return p.ok.length ? '<div class="bulk">' + btn("Approve several…", "bulk") + "</div>" : "";
+    return '<div class="bulk open" role="group" aria-label="Approve several"><h3>Approve as ' + esc(K.person(S.as)) + "</h3>" + (p.ok.length ? "<ul>" + p.ok.map(function (m) { return "<li>" + esc(m.subject) + "</li>"; }).join("") + "</ul>" : "<p>Nothing you can approve.</p>") +
+      (p.skip.length ? "<h3>Left out</h3><ul>" + p.skip.map(function (x) { return "<li>" + esc(x[0].subject) + "<small>" + esc(x[1]) + "</small></li>"; }).join("") + "</ul>" : "") +
+      '<div class="acts">' + btn("Approve " + p.ok.length, "bulk-go", { main: 1, off: !p.ok.length }) + btn("Cancel", "bulk-no") + "</div></div>";
   }
 
-  function pathHtml(r) {
-    return '<div class="path">' + r.path.map(function (n, i) {
-      var tries = r.attempts && r.attempts[n] > 1 ? '<span class="retry"> ×' + r.attempts[n] + "</span>" : "";
-      return (i ? '<span class="arr">→</span>' : "") + '<a href="#node/' + slug(n) + '">' + esc(n) + tries + "</a>";
+  function body(m) {
+    var e = K.email(m.id), out = '<div class="letter"><div class="text">' + esc(m.text) + "</div>";
+    (e.attachments || []).forEach(function (a) {
+      out += a.text && !a.dropped ? '<details class="file"><summary>' + esc(a.name) + "</summary><pre>" + esc(a.text) + "</pre></details>" : '<p class="file"><b>' + esc(a.name) + "</b> <span>" + (a.dropped ? "kept out" : m.status === "quarantine" ? "not opened" : "no text in it") + "</span></p>";
+    });
+    return out + "</div>";
+  }
+  function doubts(m) {
+    var r = ((m.trust || {}).reasons || []).map(function (x) { return x.text; }), more = m.flags.filter(function (f) { return r.indexOf(f) < 0; });
+    var li = function (x) { return "<li>" + esc(x.charAt(0).toUpperCase() + x.slice(1)) + "</li>"; };
+    return (r.length ? '<ul class="why bad">' + r.map(li).join("") + "</ul>" : "") + (more.length ? '<ul class="why">' + more.map(li).join("") + "</ul>" : "");
+  }
+  // A sender who failed a check stays marked after the lead lets the email in.
+  function distrust(m) { return ((m.trust || {}).reasons || []).length ? doubts({ trust: m.trust, flags: [] }) : ""; }
+  function letter(m) {
+    var x = K.shift().items.filter(function (i) { return i.id === m.id; })[0], h = K.holder(m), mine = h === S.as, locked = !!h && !mine && K.isOpen(m);
+    var po = (m.plan && m.plan.po) || (m.record && (m.record.key || m.record.row.po)) || (m.lookup && m.lookup.po) || ((m.reading || {}).fields || {}).po_number;
+    var c = po && /^PO-/.test(po) && K.cases().filter(function (y) { return y.id === po; })[0];
+    var top = '<a class="back" href="#inbox/' + V.slot + '">Back to the list</a><div class="lh"><div><h1 tabindex="-1" id="subject">' + esc(m.subject) + '</h1><p class="meta">' + esc(name(m.from)) + ", " + esc(m.sender || "") + '</p><p class="meta">' + when(m.received) + (x ? " · " + due(x.left) : "") + (c ? ' · <a href="#orders/' + po + '">' + n(c.mails.length + c.strangers.length, "email") + " on " + po + "</a>" : "") + "</p></div>" +
+      (K.isOpen(m) ? '<div class="hand">' + (mine ? btn("Put back", "drop", { id: m.id }) : locked ? "" : btn("Take it", "take", { id: m.id })) +
+        '<label><span class="sr">Hand to</span><select data-hand="' + m.id + '" data-k="hand"' + (locked && !K.isLead() ? " disabled" : "") + '><option value="">Hand to…</option>' + Object.keys(W0.users).filter(function (u) { return u !== S.as; }).map(function (u) { return '<option value="' + u + '">' + esc(K.person(u)) + "</option>"; }).join("") + "</select></label></div>" : "") + "</div>";
+    if (h && K.isOpen(m)) top += '<div class="lock"><span>' + (mine ? "You have" : esc(K.person(h)) + " has") + " this until " + hhmm(m.claim.until * 1000) + "</span>" + (locked && K.isLead() ? btn("Take over", "take", { id: m.id }) : "") + "</div>";
+    return '<article class="sheet">' + top + body(m) + todo(m, locked) + read(m) + "</article>";
+  }
+
+  // What is left to do with it, one main action.
+  function todo(m, locked) {
+    if (m.status === "quarantine") {
+      var known = W0.customers[m.domain] || W0.suppliers.indexOf(m.domain) >= 0;
+      return '<section class="do"><h2>Held, not read by the model</h2>' + doubts(m) + '<div class="acts">' + btn("Keep it out", "keep-out", { main: 1, id: m.id, off: locked }) + btn("Let in without files", "let-in", { id: m.id, off: locked || !K.isLead() }) +
+        (known ? "" : btn("Block " + m.domain, "block", { id: m.id, off: locked || !K.isLead() })) + "</div>" + (K.isLead() ? "" : '<p class="hint">Only the operations lead can let it in' + (known ? "." : " or block the domain.") + "</p>") + "</section>";
+    }
+    if (m.status === "awaiting") return replyBox(m, locked);
+    if (m.status === "review") {
+      var w = m.waits_on && S.mail[m.waits_on];
+      if (w && K.isOpen(w)) return '<section class="do"><h2>Waits for a decision on the order</h2><p>The reply to <a href="#mail/' + w.id + '">' + esc(w.subject) + "</a> answers this one too.</p></section>";
+      var later = K.mails().filter(function (y) { return y.status === "review" && (y.includes || []).indexOf(m.id) >= 0; })[0];
+      if (later) return '<section class="do"><h2>Part of a later request</h2><p>Settled together with <a href="#mail/' + later.id + '">' + esc(later.subject) + "</a> from " + when(later.received) + ".</p></section>";
+      var p = m.plan && K.settling(m.id, V.choice[m.id]);
+      return p ? settleBox(m, p, locked) : m.question ? questionBox(m, locked) : reviewBox(m, locked);
+    }
+    var done = '<section class="do"><h2>' + esc(need(m)) + "</h2>" + doubts(m);
+    if (m.resolved) done += "<p>" + esc(K.person(m.resolved.by)) + (m.resolved.note ? ": " + esc(m.resolved.note.replace(/^with (\S+)$/, function (_, i) { return "with " + ((S.mail[i] || {}).subject || i); })) : "") + "</p>";
+    if (m.settled) done += "<p>" + eur(m.settled.before) + " to " + eur(m.settled.after) + "</p>";
+    if (m.draft) done += '<div class="sent">' + esc(m.draft.text) + "</div>";
+    return done + "</section>";
+  }
+  function editor(m, text) { return '<label class="reply"><span>Reply to ' + esc(name(m.from)) + '</span><textarea data-text="' + m.id + '" data-k="text-' + m.id + '" rows="' + Math.min(10, Math.max(3, Math.ceil(text.length / 74) + 1)) + '">' + esc(text) + "</textarea></label>"; }
+  function typed(m, base) { return V.text[m.id] != null ? V.text[m.id] : base; }
+  function facts(m) { return m.status === "awaiting" ? m.draft.original : m.plan ? K.settling(m.id, V.choice[m.id]).s.text : m.question; }
+  function problem(m) {
+    var t = V.text[m.id], f = facts(m);
+    return t == null || t.trim() === f ? null : !t.trim() ? "is empty" : C.checkReply(t, [f]);
+  }
+  function warn(why) { return '<p class="warn" role="alert" id="warn"' + (why ? "" : " hidden") + ">" + (why ? "This text " + esc(why) + "." : "") + "</p>"; }
+  function toLead(m, locked) { return btn("Hand to " + K.person("tom"), "to-lead", { main: 1, id: m.id, off: locked || m.assigned === "tom" }); }
+
+  function named(t) { t = t.replace(/\b[A-Z0-9]+(?:-[A-Z0-9]+)+\b/g, function (k) { return own(W0.products, k) ? W0.products[k].name : k; }); return t.charAt(0).toUpperCase() + t.slice(1); }
+  function settleBox(m, p, locked) {
+    var s = p.s, plan = p.plan, choice = V.choice[m.id] || {}, lead = s.approver === "lead" && !K.isLead(), bad = problem(m);
+    var title = { cancel: "Cancel " + plan.po, change: plan.locked ? plan.po + " can't be changed" : "Change " + plan.po, order: "Order " + plan.po }[plan.kind], isNew = plan.kind === "order";
+    var priced = plan.lines.some(function (l) { return l.stated != null && l.stated !== l.list; });
+    var out = '<section class="do"><h2>' + title + "</h2>" + distrust(m) + (plan.conflicts.length ? '<ul class="why bad">' + plan.conflicts.map(function (c) { return "<li>" + esc(named(c.text)) + "</li>"; }).join("") + "</ul>" : "");
+    if (plan.lines.length) out += '<div class="scroll" tabindex="0" role="region" aria-label="Order lines"><table class="lines"><thead><tr><th scope="col">Product</th>' + (isNew ? "" : '<th scope="col" class="num">Now</th>') + '<th scope="col" class="num">Asked</th><th scope="col" class="num">In stock</th><th scope="col" class="num">List price</th>' + (priced ? '<th scope="col" class="num">In email</th>' : "") + "</tr></thead><tbody>" + plan.lines.map(function (l) {
+      return "<tr><td>" + esc(l.name) + "</td>" + (isNew ? "" : '<td class="num">' + l.from + "</td>") + '<td class="num' + (l.from !== l.to ? " strong" : "") + '">' + l.to + '</td><td class="num' + (l.short && !plan.locked ? " late" : "") + '">' + (l.free == null ? "" : l.free) + '</td><td class="num">' + l.list.toFixed(2) + "</td>" +
+        (priced ? '<td class="num' + (l.stated != null && l.stated !== l.list ? " late" : "") + '">' + (l.stated == null ? "" : l.stated.toFixed(2)) + "</td>" : "") + "</tr>"; }).join("") + "</tbody></table></div>";
+    var WORDS = { stock: { split: "Send what we have, the rest later", wait: "Wait and send it all together", trim: "Leave out what is missing" }, price: { list: "Our list price", stated: "The price in the email" } }, HEAD = { stock: "Missing stock", price: "Price" };
+    Object.keys(plan.choices).forEach(function (k) {
+      out += '<fieldset class="opts"><legend>' + HEAD[k] + "</legend>" + plan.choices[k].map(function (o) {
+        var c = Object.assign({}, choice); c[k] = o;
+        var r = K.settling(m.id, c).s, extra = [eur(r.after)];
+        if (k === "stock") extra.push(r.late.length ? "last parcel " + C.day(r.late[r.late.length - 1]) + ", after the date asked" : r.parcels.length > 1 ? n(r.parcels.length, "parcel") : r.parcels[0] && r.parcels[0].on ? "ships " + C.day(r.parcels[0].on) : "ships now");
+        else if (r.given_away) extra.push(eur(r.given_away) + " below list");
+        if (r.approver === "lead") extra.push("needs the lead");
+        return '<label class="opt' + (s.choice[k] === o ? " on" : "") + '"><input type="radio" name="' + k + '" value="' + o + '" data-choice="' + m.id + '" data-k="' + k + "-" + o + '"' + (s.choice[k] === o ? " checked" : "") + (locked ? " disabled" : "") + "><span>" + WORDS[k][o] + "</span><small>" + extra.join(", ") + "</small></label>";
+      }).join("") + "</fieldset>";
+    });
+    if (!plan.locked) out += '<dl class="sum"><div><dt>Order value</dt><dd>' + (isNew ? eur(s.after) : eur(s.before) + " to <b>" + eur(s.after) + "</b>") + "</dd></div>" + (s.why.length ? "<div><dt>Needs the lead</dt><dd>" + esc(s.why.join(", ")) + "</dd></div>" : "") + "</dl>";
+    if (p.includes.length) out += '<p class="hint">Also answers ' + p.includes.map(function (i) { return '<a href="#mail/' + i + '">' + esc(S.mail[i].subject) + "</a>"; }).join(" and ") + ".</p>";
+    return out + editor(m, typed(m, s.text)) + warn(bad) + '<div class="acts">' + (lead ? toLead(m, locked) : btn(plan.locked ? "Send reply" : "Settle and send", "settle", { main: 1, id: m.id, off: locked || bad })) + other(m, locked) + "</div></section>";
+  }
+  function questionBox(m, locked) {
+    var bad = problem(m);
+    return '<section class="do"><h2>Something is missing</h2>' + distrust(m) + issues(m) + editor(m, typed(m, m.question)) + warn(bad) + '<div class="acts">' + btn("Send question", "ask", { main: 1, id: m.id, off: locked || bad }) + other(m, locked) + "</div></section>";
+  }
+  function issues(m) { return '<ul class="why bad">' + m.issues.filter(function (i) { return i !== "asks to change an order"; }).map(function (i) { return "<li>" + esc(i.charAt(0).toUpperCase() + i.slice(1)) + "</li>"; }).join("") + "</ul>"; }
+  function risky(m) { return m.issues.some(function (i) { return /spoofed|payment details/.test(i); }); }
+  function other(m, locked) {
+    return '<label class="other"><span class="sr">Close another way</span><select data-close="' + m.id + '" data-k="close"' + (locked ? " disabled" : "") + '><option value="">Close another way…</option><option value="handled">I dealt with it myself</option>' + (risky(m) ? "" : '<option value="accepted">Accept as it is</option>') + '<option value="not_for_us">Not for us</option>' + (risky(m) ? "" : '<option value="blocked">Phishing</option>') + "</select></label>";
+  }
+  function reviewBox(m, locked) {
+    var r = risky(m);
+    return '<section class="do"><h2>' + (r ? "Don't trust this one yet" : "Needs a decision") + "</h2>" + (r ? doubts(m) + '<p class="hint">Check by phone, on a number you already have.</p>' : issues(m)) + '<div class="acts">' + btn(r ? "It's phishing" : "I dealt with it", r ? "phish" : "handled", { main: 1, id: m.id, off: locked }) + other(m, locked) + "</div></section>";
+  }
+  function replyBox(m, locked) {
+    var d = m.draft, lead = d.approver === "lead" && !K.isLead(), bad = problem(m), rec = m.record && m.record.row;
+    var what = !rec ? "" : m.route === "quotes" ? "Quote for " + eur(rec.amount) : m.route === "orders" ? "Order for " + eur(rec.total) + ", all in stock" : m.route === "support" ? "Ticket opened, " + rec.priority + " priority" : "";
+    return '<section class="do"><h2>Reply to approve</h2>' + doubts(m) + (what ? '<p class="hint">' + esc(what) + "</p>" : "") + editor(m, typed(m, d.text)) + warn(bad) + '<div class="acts">' + (lead ? toLead(m, locked) : btn("Approve and send", "approve", { main: 1, id: m.id, off: locked || bad })) + btn("Discard", "discard", { id: m.id, off: locked || lead }) + "</div></section>";
+  }
+  function read(m) {
+    var r = m.reading, f = (r && r.fields) || {}, run = paths()[m.id];
+    var words = { po_number: "PO", ship_to: "Deliver to", requested_date: "Wanted by", total: "Total", issue: "Problem", urgency: "Urgency", invoice_number: "Invoice", amount: "Amount", due: "Due", customer_ask: "Asks for" };
+    var known = Object.keys(words).filter(function (k) { return f[k] != null; }).map(function (k) { return "<div><dt>" + words[k] + "</dt><dd>" + esc(String(f[k]).replace(/_/g, " ")) + "</dd></div>"; }).join("");
+    return '<details class="how"><summary>How it was read</summary>' + (r ? '<dl class="sum"><div><dt>Read as</dt><dd>' + esc(String(r.type).replace(/_/g, " ")) + ", " + Math.round(r.confidence * 100) + "% sure</dd></div><div><dt>Summary</dt><dd>" + esc(r.summary) + "</dd></div>" + known + "</dl>" : "<p>The model never saw this email.</p>") +
+      (m.draft && m.draft.rejected ? "<p>The first draft was replaced: it " + esc(m.draft.rejected) + ".</p>" : "") +
+      (run ? '<p class="path">' + run.path.map(function (x) { return '<a href="#node/' + window.Workflows.slug(x) + '">' + esc(x) + "</a>"; }).join(' <span aria-hidden="true">›</span> ') + "</p>" : "") + "</details>";
+  }
+  var pathCache;
+  function paths() { if (!pathCache) { pathCache = {}; K.run().forEach(function (r) { pathCache[r.id] = r; }); } return pathCache; }
+
+  // ---------- orders ----------
+  function ordersPage() {
+    var tabs = [["cases", "By order"], ["Orders", "Orders sheet"], ["HubSpot deals", "Quotes"], ["Helpdesk tickets", "Tickets"], ["AP inbox", "Invoices"], ["Review", "Review sheet"]];
+    return '<div class="page wide"><nav class="tabs" aria-label="Orders">' + tabs.map(function (t) { return '<a href="' + (t[0] === "cases" ? "#orders" : "#sheets/" + encodeURIComponent(t[0])) + '"' + (V.ordersTab === t[0] ? ' class="on" aria-current="page"' : "") + ">" + t[1] + "</a>"; }).join("") + "</nav>" + (V.ordersTab === "cases" ? casesView() : sheet(V.ordersTab)) + "</div>";
+  }
+  function sheet(tab) {
+    var of = function (r) { return K.mails().filter(function (m) { return m.route === r; }); };
+    var rows = {
+      "Orders": K.orders().map(function (o) { return { PO: o.po, Customer: o.customer, Status: o.status, Total: o.total, Items: o.items, "Waiting for stock": o.later || "", "Deliver to": o.ship_to || "" }; }),
+      "HubSpot deals": of("quotes").map(function (m) { var r = m.record.row; return { Name: r.name, Amount: r.amount, Stage: r.stage, Company: r.company }; }),
+      "Helpdesk tickets": of("support").map(function (m) { var r = m.record.row; return { Subject: r.subject, From: r.requester, PO: r.po, Problem: String(r.issue).replace(/_/g, " "), Priority: r.priority }; }),
+      "AP inbox": of("accounts").map(function (m) { var r = m.record.row; return { Invoice: r.invoice, Supplier: r.supplier, Amount: r.amount, Due: r.due }; }),
+      "Review": of("review").map(function (m) { return { Subject: m.subject, From: m.sender, Why: m.issues.join("; "), State: need(m) }; }),
+    }[tab] || [];
+    return "<h1>" + ({ "Orders": "Orders sheet", "HubSpot deals": "Quotes in HubSpot", "AP inbox": "Supplier invoices", "Review": "Review sheet" }[tab] || esc(tab)) + "</h1>" + table(rows);
+  }
+  function table(rows) {
+    if (!rows.length) return empty("No rows yet");
+    var cols = Object.keys(rows[0]);
+    return '<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr>' + cols.map(function (c) { return '<th scope="col"' + (typeof rows[0][c] === "number" || (rows[0][c] && rows[0][c].num) ? ' class="num"' : "") + ">" + c + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.map(function (r) {
+      return "<tr>" + cols.map(function (c) { var v = r[c]; return typeof v === "number" ? '<td class="num">' + (/Total|Amount/.test(c) ? v.toFixed(2) : v) + "</td>" : v && v.num ? '<td class="num">' + v.num + "</td>" : "<td>" + (v && v.html ? v.html : esc(v)) + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table></div>";
+  }
+  function caseName(c) { return c.po || (S.mail[c.mails[0]] || {}).subject; }
+  function casesView() {
+    var all = K.cases(), words = V.q.toLowerCase().split(/\s+/).filter(Boolean);
+    var list = all.filter(function (c) { var hay = (caseName(c) + " " + c.customer).toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); });
+    var cur = all.filter(function (c) { return c.id === (V.po || (all[0] || {}).id); })[0];
+    return '<div class="split' + (V.po ? " reading" : "") + '"><section class="side" aria-label="Orders"><label class="find"><span class="sr">Find an order</span><input id="q" data-k="q" type="search" placeholder="Find a PO or customer" value="' + esc(V.q) + '"></label><ul>' + list.map(function (c) {
+      return '<li><a class="row' + (cur === c ? " on" : "") + '" href="#orders/' + encodeURIComponent(c.id) + '" data-k="case-' + c.id + '"><span class="l1"><b>' + esc(caseName(c)) + "</b><span>" + (c.order ? esc(c.order.status) : c.po ? "Not logged" : "No order yet") + '</span></span><span class="l2">' + esc(c.customer || "Unknown customer") + '</span><span class="l3"><span>' + n(c.mails.length + c.strangers.length, "email") + "</span>" + (c.open.length ? '<span class="strong">' + c.open.length + " open</span>" : "") + "</span></a></li>"; }).join("") + "</ul>" + (list.length ? "" : empty("No match")) + '</section><section class="main1">' + (cur ? caseView(cur) : empty("No such order")) + "</section></div>";
+  }
+  function caseView(c) {
+    var ev = c.mails.concat(c.strangers).map(function (id) { var m = S.mail[id]; return { at: Date.parse(m.received), m: m, apart: c.strangers.indexOf(id) >= 0 }; });
+    if (c.order && c.order.shipped) ev.push({ at: Date.parse(c.order.shipped + "T16:00:00Z"), t: "Shipped with " + c.order.carrier, d: "Tracking " + c.order.tracking });
+    S.log.concat(D.day.audit).forEach(function (a) { if (a.target === "order:" + c.po && a.action === "order.settled") ev.push({ at: a.at * 1000, t: "Settled by " + K.person(a.actor), d: a.local ? a.detail : eur(a.detail.before) + " to " + eur(a.detail.after) }); });
+    ev.sort(function (a, b) { return a.at - b.at; });
+    var o = c.order, lines = o ? C.parseItems(o.items) : [], late = o ? C.parseLater(o.later) : [], next = c.open.filter(function (i) { return c.strangers.indexOf(i) < 0; }).pop();
+    return '<a class="back" href="#orders">Back to orders</a><div class="caseh"><div><h1>' + esc(caseName(c)) + '</h1><p class="meta">' + esc(c.customer || "Unknown customer") + (o ? ", " + esc(o.status.toLowerCase()) + (o.ship_to ? ", " + esc(o.ship_to) : "") + (o.requested ? ", wanted by " + C.day(o.requested) : "") : "") + "</p>" +
+      (c.complaints > 1 ? '<p class="late">' + c.complaints + " complaints about this order</p>" : "") + "</div>" + (next ? '<a class="btn main" href="#mail/' + next + '">Open the request</a>' : "") + "</div>" +
+      (lines.length ? table(lines.map(function (l) { var w = late.filter(function (x) { return x.sku === l.sku; })[0]; return { Product: (W0.products[l.sku] || { name: l.sku }).name, Quantity: l.qty, "Unit price": { num: l.unit_price.toFixed(2) }, Stock: o.status === "Shipped" || o.status === "Delivered" ? "Shipped" : w ? w.qty + " to come, " + C.day(w.eta) : "Set aside" }; })) + '<p class="total">Total ' + eur(o.total) + "</p>" : "") +
+      '<h2>What happened</h2><ol class="line">' + ev.map(function (e) {
+        var iso = new Date(e.at).toISOString(), time = "<time>" + C.day(iso) + ", " + hhmm(iso) + "</time>";
+        if (!e.m) return "<li>" + time + "<div><b>" + esc(e.t) + "</b><p>" + esc(e.d || "") + "</p></div></li>";
+        return "<li>" + time + '<div><a href="#mail/' + e.m.id + '">' + esc(e.m.subject) + "</a><p>" + esc(name(e.m.from)) + ": " + esc(e.m.summary || e.m.flags[0] || "") + '</p><p class="' + (K.isOpen(e.m) ? "strong" : "meta") + '">' + (e.apart ? "Kept apart: " + (e.m.route === "quarantine" || risky(e.m) ? "sender not proven" : "from another customer") : esc(need(e.m))) + "</p></div></li>";
+      }).join("") + "</ol>";
+  }
+
+  // ---------- shift ----------
+  function shiftPage() {
+    var p = K.shift(), now = K.now(), item = {}, ends = [now + 3600000], ticks = "";
+    p.items.forEach(function (x) { item[x.id] = x; if (p.plan.end[x.id]) ends.push(p.plan.end[x.id].end); });
+    var wide = Math.max.apply(null, ends) - now, step = 900000 * Math.ceil(wide / 900000 / 5);
+    for (var t = Math.ceil(now / 900000) * 900000; t < now + wide * 0.96; t += step) ticks += '<span data-x="' + (t - now) / wide + '">' + hhmm(t) + "</span>";
+    var dealt = p.items.every(function (x) { return !p.plan.who[x.id] || S.mail[x.id].assigned === p.plan.who[x.id]; }), today = new Date(now).toISOString().slice(0, 10);
+    var out = '<div class="page wide"><div class="caseh"><div><h1>Shift</h1><p class="meta">' + n(p.items.length, "open email") + ", " + (p.plan.late ? '<span class="late">' + p.plan.late + " will be late</span>" : "none will be late") + " with this split</p></div>" + btn(dealt ? "Handed out" : "Hand out this split", "deal", { main: 1, off: !K.isLead() || dealt }) + "</div>" + (K.isLead() ? "" : '<p class="hint">Only the operations lead hands out the mail.</p>');
+    out += '<div class="lanes"><div class="ticks" aria-hidden="true">' + ticks + "</div>" + Object.keys(W0.users).map(function (u) {
+      var gone = S.away.indexOf(u) >= 0, pile = p.plan.piles[u] || [], first = esc(K.person(u).split(" ")[0]), without = gone ? null : K.shift(S.away.concat(u)).plan.late;
+      return '<section class="lane" aria-label="' + esc(K.person(u)) + '"><div class="ln"><h2>' + esc(K.person(u)) + "</h2><p>" + (gone ? "Away" : n(pile.length, "email") + ", " + span(pile.reduce(function (s, x) { return s + item[x.id].effort; }, 0))) + '</p><label class="tick"><input type="checkbox" data-away="' + u + '" data-k="away-' + u + '"' + (gone ? " checked" : "") + (K.isLead() || u === S.as ? "" : " disabled") + "> Away</label>" + (without != null && without > p.plan.late ? '<p class="meta">Without ' + first + ": " + without + " late</p>" : "") + '</div><ol class="bar">' + pile.map(function (x) {
+        var m = S.mail[x.id];
+        return '<li class="' + (x.late ? "over" : "") + '" data-x="' + (x.start - now) / wide + '" data-w="' + (x.end - x.start) / wide + '"><a href="#mail/' + x.id + '" title="' + esc(m.subject) + '"><b>' + esc(m.subject) + "</b><span>" + hhmm(x.start) + (x.late ? " late" : "") + "</span></a></li>"; }).join("") + "</ol></section>";
     }).join("") + "</div>";
+    if (p.plan.nobody.length) out += '<p class="late">Nobody here can take ' + p.plan.nobody.map(function (i) { return '<a href="#mail/' + i + '">' + esc(S.mail[i].subject) + "</a>"; }).join(", ") + ".</p>";
+    return out + "<h2>By due time</h2>" + table(p.items.map(function (x) {
+      var m = S.mail[x.id], d = new Date(x.due).toISOString();
+      return { Due: (d.slice(0, 10) === today ? "" : C.day(d) + ", ") + hhmm(x.due), "Time left": { html: due(x.left) }, Email: { html: '<a href="#mail/' + x.id + '">' + esc(m.subject) + "</a>" }, Needs: need(m), "Goes to": p.plan.who[x.id] ? K.person(p.plan.who[x.id]) : "Nobody", "Has it open": K.holder(m) ? K.person(K.holder(m)) : "" };
+    })) + "</div>";
   }
 
-  function fieldsHtml(r) {
-    var rec = (Object.assign({}, D.recorded, S.overrides))[r.id];
-    if (!rec || rec.error) return "";
-    var f = rec.fields || {}, h = '<dl class="facts"><dt>Read as</dt><dd>' + esc(rec.type.replace("_", " ")) + " · confidence " + rec.confidence + "</dd><dt>Summary</dt><dd>" + esc(rec.summary) + "</dd>";
-    ["po_number", "ship_to", "requested_date", "total", "issue", "urgency", "invoice_number", "amount", "due", "customer_ask"].forEach(function (k) {
-      if (f[k] != null) h += "<dt>" + k.replace(/_/g, " ") + "</dt><dd>" + esc(f[k]) + "</dd>";
-    });
-    h += "</dl>";
-    if (f.lines && f.lines.length) {
-      h += '<table class="lines"><tr><th>SKU</th><th>Product</th><th>Qty</th><th>Price in email</th><th>Price list</th><th></th></tr>' + f.lines.map(function (l) {
-        var p = W0.products[l.sku];
-        var ok = p && (l.unit_price == null || Math.abs(l.unit_price - p.price) < 0.005);
-        return "<tr><td>" + esc(l.sku) + "</td><td>" + esc(p ? p.name : "unknown product") + "</td><td>" + l.qty + "</td><td>" + (l.unit_price != null ? l.unit_price.toFixed(2) : "—") + "</td><td>" + (p ? p.price.toFixed(2) : "—") + '</td><td class="' + (ok ? "ok" : "bad") + '">' + (ok ? "✓" : "✗") + "</td></tr>";
-      }).join("") + "</table>";
-    }
-    return h;
+  // ---------- rules ----------
+  var KINDS = { purchase_order: "New order", order_change: "Order change", quote_request: "Quote request", support: "Complaint or question", order_status: "Where is my order", invoice: "Supplier invoice" };
+  function ruleText(r) {
+    var w = r.when, t = r.then, a = [], b = [];
+    if (w.type) a.push(KINDS[w.type].toLowerCase());
+    if (w.customer) a.push("from " + (S.customers[w.customer] || { name: w.customer }).name);
+    if (w.domain) a.push("from " + w.domain);
+    if (w.over != null) a.push("over EUR " + w.over);
+    if (w.sku) a.push("with " + W0.products[w.sku].name);
+    if (w.words) a.push("saying " + w.words.split(",").map(function (x) { return "“" + x.trim() + "”"; }).join(" or "));
+    if (t.hold) b.push("wait for a person");
+    if (t.lead) b.push("the lead approves");
+    if (t.assign) b.push("give to " + K.person(t.assign));
+    if (t.first) b.push("put first");
+    var s = a.join(", ");
+    return s.charAt(0).toUpperCase() + s.slice(1) + ": " + b.join(", ");
   }
-
-  function draftHtml(r) {
-    var d = S.drafts[r.id], dr = r.draft;
-    var can = dr.approver === "agent" || isLead();
-    var h = '<div class="draft"><div class="dh"><b>Draft reply</b><span>to ' + esc(dr.to) + "</span><span>· written by " + (dr.by === "model" ? "Claude, checked by code" : "a safe template") + "</span><span style=\"margin-left:auto\">" + (dr.approver === "lead" ? "needs the operations lead" : "any agent can approve") + "</span></div>";
-    if (dr.rejected) h += '<div class="why">Claude\'s draft was replaced: it ' + esc(dr.rejected) + ".</div>";
-    if (d.state === "approved") {
-      h += '<div style="padding:12px 14px;white-space:pre-wrap">' + esc(d.text) + '</div><div class="act"><span class="tag t-draft">approved · sends in <span data-count>' + left() + '</span> s</span><button class="btn" data-undo="' + r.id + '">Undo</button></div>';
-    } else if (d.state === "awaiting approval") {
-      h += '<textarea id="draft-text" aria-label="Draft reply">' + esc(d.text) + '</textarea><div class="act"><button class="btn go" data-approve="' + r.id + '" ' + (can ? "" : "disabled") + '>Approve and send</button><button class="btn" data-discard="' + r.id + '">Discard</button>' +
-        (can ? "" : '<span class="small">Over EUR ' + S.settings.lead_approval_over + ": switch to Tom Haller (operations lead) to approve.</span>") + '<span class="small" style="margin-left:auto">Saved as a Gmail draft; nothing is sent until someone approves.</span></div>';
-    } else {
-      h += '<div style="padding:12px 14px;white-space:pre-wrap">' + esc(d.text) + '</div><div class="act"><span class="tag ' + (d.state === "sent" ? "t-draft" : "t-skipped") + '">' + esc(d.state) + "</span><span class=\"small\">" + esc(d.note || "") + "</span></div>";
-    }
-    return h + "</div>";
+  function rulesPage() {
+    var sg = K.suggestion(), cur = V.rule;
+    return '<div class="page wide">' + (sg && sg.status !== "applied" ? suggest(sg) : "") + '<div class="caseh"><h1>Rules</h1>' + (cur ? "" : btn("New rule", "rule-new", { main: 1 })) + '</div><div class="rules' + (cur ? " editing" : "") + '"><ul class="rlist">' + S.rules.map(function (r) {
+      return '<li class="' + (cur && cur.id === r.id ? "on" : "") + '"><div><h2>' + esc(r.name) + "</h2><p>" + esc(ruleText(r)) + '</p><p class="meta">' + { live: "Live", trial: "On trial, changes nothing yet", off: "Off" }[r.state] + ", matches " + n(K.tryRule(r).rows.length, "email") + " so far</p></div>" + btn("Edit", "rule-edit", { id: r.id }) + "</li>"; }).join("") + "</ul>" + (cur ? ruleForm(cur) : "") + "</div></div>";
   }
-
-  function mailView(r) {
-    if (!r) return '<div class="empty"><h2>Not found</h2></div>';
-    var e = email(r.id);
-    var h = "<h1>" + esc(e.subject) + '</h1><div class="hdr">' + esc(e.from) + " · " + e.received.replace("T", " ").slice(0, 16) + " · " + tag(r.route) + (e.note ? " · " + esc(e.note) : "") + "</div>";
-    h += '<div class="mail">' + esc(r.msg.text) + "</div>";
-    (r.msg.attachments || []).forEach(function (a) { if (a.text) h += '<div class="att"><b>📎 ' + esc(a.name) + "</b>\n" + esc(a.text) + "</div>"; });
-    h += '<div class="sec"><h3>Path through the workflow</h3>' + pathHtml(r) + "</div>";
-    if (r.issues.length || r.flags.length) h += '<div class="sec"><h3>Why</h3>' + r.issues.map(function (i) { return '<div class="issue">' + esc(i) + "</div>"; }).join("") + r.flags.map(function (f) { return '<div class="flag">' + esc(f) + "</div>"; }).join("") + "</div>";
-    var fh = fieldsHtml(r);
-    if (fh) h += '<div class="sec"><h3>What Claude read, and what code checked</h3>' + fh + "</div>";
-    if (r.record) {
-      var where = r.record.sheet ? "Google Sheets · " + r.record.sheet : r.record.system + " · " + r.record.object;
-      h += '<div class="sec"><h3>Written to ' + esc(where) + '</h3><div class="att">' + esc(JSON.stringify(r.record.row, null, 1)) + "</div></div>";
-    }
-    if (r.lookup) h += '<div class="sec"><h3>Looked up in the Orders sheet</h3><div class="att">' + esc(JSON.stringify(r.lookup, null, 1)) + "</div></div>";
-    if (r.draft) h += '<div class="sec"><h3>Reply</h3>' + draftHtml(r) + "</div>";
-    if (r.route === "review") h += '<div class="sec"><h3>Your call</h3>' + reviewActions(r) + "</div>";
-    if (r.route === "error") h += '<div class="sec"><h3>Error queue</h3><div class="act"><button class="btn warn" data-retry="' + r.id + '">Retry now</button> <span class="small">The workflow already tried 3 times, 2 seconds apart.</span></div></div>';
-    return h;
-  }
-
-  var OUTCOME = { handled: "Handled, I replied myself", accepted: "Accept as it is", blocked: "Report as phishing, block sender", not_for_us: "Not for us" };
-  function resolveMail(r, outcome) {
-    S.resolved[r.id] = { who: USERS[S.as].name, outcome: outcome, snap: { route: r.route, issues: r.issues.slice(), flags: r.flags.slice(), record: r.record, domain: r.msg.domain } };
-    log(OUTCOME[outcome] + " · " + email(r.id).subject);
-  }
-  function isSpoof(r) { return r.flags.some(function (f) { return /imitates/.test(f); }) || /payment details/.test(r.issues.join(" ")); }
-  function reviewActions(r) {
-    var done = S.resolved[r.id];
-    if (done) return '<div class="flag" style="background:var(--green-soft);color:var(--green)">' + esc(OUTCOME[done.outcome]) + " · " + esc(done.who) + "</div>";
-    var spoof = isSpoof(r);
-    var order = spoof ? ["blocked", "handled"] : ["accepted", "handled", "not_for_us"];
-    return '<div class="row" style="display:flex;gap:8px;flex-wrap:wrap">' + order.map(function (o, i) {
-      return '<button class="btn ' + (i ? "" : spoof ? "warn" : "go") + '" data-resolve="' + r.id + "|" + o + '">' + OUTCOME[o] + "</button>";
-    }).join("") + "</div>" +
-      (spoof ? '<p class="small">Lookalike senders and bank-detail changes can never be accepted, here or in the API. Verify by phone with a contact you already have.</p>'
-        : /not a known customer/.test(r.issues.join(" ")) ? '<p class="small">Accept it if you know the sender. When people accept orders from the same new domain twice, Mailroom suggests adding the customer.</p>' : "");
-  }
-
-  // ---------- approvals ----------
-  function approvals() {
-    var list = R.filter(function (r) { return r.draft; });
-    var h = '<div class="page"><h2>Reply drafts</h2>' + bulkPanel() + '<p class="lede">The workflow never sends email. It saves each reply as a Gmail draft, and a person approves it here. Quotes and orders over EUR ' + S.settings.lead_approval_over + " need the operations lead. Drafts Claude wrote are checked by code first: any price, date or number that isn't in the order data, any discount and any delivery promise sends the draft back to a safe template.</p>";
-    h += '<table class="t"><tr><th>Email</th><th>Route</th><th>Draft by</th><th>Approver</th><th>State</th><th></th></tr>' + list.map(function (r) {
-      var d = S.drafts[r.id], e = email(r.id), can = r.draft.approver === "agent" || isLead();
-      return '<tr><td><a href="#mail/' + r.id + '">' + esc(e.subject) + '</a><div class="small">' + esc(fromName(e.from)) + "</div></td><td>" + tag(r.route) + "</td><td>" + (r.draft.by === "model" ? "Claude" : "template" + (r.draft.rejected ? ' <span class="small">(' + esc(r.draft.rejected) + ")</span>" : "")) + "</td><td>" + (r.draft.approver === "lead" ? "Operations lead" : "Any agent") + "</td><td>" + esc(d.state === "approved" ? "approved · sends in " + left() + " s" : d.state) + "</td><td>" +
-        (d.state === "awaiting approval" ? '<button class="btn go" data-approve="' + r.id + '" ' + (can ? "" : 'disabled title="Needs the operations lead"') + ">Approve and send</button>" : d.state === "approved" ? '<button class="btn" data-undo="' + r.id + '">Undo</button>' : "") + "</td></tr>";
-    }).join("") + "</table></div>";
-    return h;
-  }
-
-  // ---------- review ----------
-  function review() {
-    var list = R.filter(function (r) { return r.route === "review"; });
-    var h = '<div class="page"><h2>Needs a person</h2><p class="lede">Everything the workflow would not decide on its own: prices that don\'t match the price list, totals that don\'t add up, unknown POs, unsure readings, lookalike senders and requests to change bank details. What people decide here is kept, and Mailroom learns from it.</p>' + suggestions().map(suggestionCard).join("") + '<div class="cards">';
-    h += list.map(function (r) {
-      var e = email(r.id);
-      return '<div class="card"><h4><a href="#mail/' + r.id + '">' + esc(e.subject) + '</a></h4><div class="small">' + esc(e.from) + "</div>" + r.issues.map(function (i) { return '<div class="issue" style="margin-top:8px">' + esc(i) + "</div>"; }).join("") + r.flags.map(function (f) { return '<div class="flag">' + esc(f) + "</div>"; }).join("") + reviewActions(r) + "</div>";
-    }).join("") + "</div></div>";
-    return h;
-  }
-
-  // ---------- workflow canvas ----------
-  function workflow() {
-    var nodes = D.workflow.nodes, NW = 54, NH = 54;
-    var pos = {};
-    nodes.forEach(function (n) { pos[n.name] = { x: 30 + n.position[0] * 0.42, y: 40 + n.position[1] * 0.52 }; });
-    var count = {};
-    R.forEach(function (r) { r.path.forEach(function (n) { count[n] = (count[n] || 0) + 1; }); });
-    var sel = S.node ? nodes.filter(function (n) { return slug(n.name) === S.node; })[0] : null;
-    var hot = {};
-    if (sel) R.forEach(function (r) { var i = r.path.indexOf(sel.name); if (i >= 0) { if (i > 0) hot[r.path[i - 1] + ">" + sel.name] = 1; if (i < r.path.length - 1) hot[sel.name + ">" + r.path[i + 1]] = 1; } });
-    var edges = "";
-    Object.keys(D.workflow.connections).forEach(function (src) {
-      var outs = D.workflow.connections[src].main;
-      outs.forEach(function (out, oi) {
-        out.forEach(function (t) {
-          var a = pos[src], b = pos[t.node];
-          var off = outs.length > 1 ? (oi - (outs.length - 1) / 2) * Math.min(7, 40 / outs.length) : 0;
-          var x1 = a.x + NW, y1 = a.y + NH / 2 + off, x2 = b.x, y2 = b.y + NH / 2;
-          var mx = x1 + Math.max(24, (x2 - x1) / 2);
-          edges += '<path class="edge' + (hot[src + ">" + t.node] ? " hot" : "") + '" d="M' + x1 + "," + y1 + " C" + mx + "," + y1 + " " + (x2 - Math.max(24, (x2 - x1) / 2)) + "," + y2 + " " + x2 + "," + y2 + '"/>';
-        });
-      });
-    });
-    var GLYPH = { gmailTrigger: "⚡", googleSheets: "▦", code: "{ }", if: "?", switch: "⇶", gmail: "✉", hubspot: "◎", httpRequest: "⇄" };
-    var w = 0, hgt = 0;
-    var nd = nodes.map(function (n) {
-      var p = pos[n.name], c = count[n.name] || 0;
-      w = Math.max(w, p.x + NW + 70); hgt = Math.max(hgt, p.y + NH + 60);
-      var claude = /Claude/.test(n.name);
-      var col = claude ? "#e8701a" : /code/.test(n.type) ? "#0f5257" : /if|switch/.test(n.type) ? "#6b2d5c" : "#5c6670";
-      var words = n.name.split(" "), l1 = "", l2 = "";
-      words.forEach(function (wd) { if ((l1 + " " + wd).trim().length <= 15 && !l2) l1 = (l1 + " " + wd).trim(); else l2 = (l2 + " " + wd).trim(); });
-      return '<a href="#node/' + slug(n.name) + '" aria-label="' + esc(n.name) + '"><g class="nd' + (sel && sel.name === n.name ? " sel" : "") + '" transform="translate(' + p.x + "," + p.y + ')"><rect width="' + NW + '" height="' + NH + '" rx="12"/>' +
-        '<text x="' + NW / 2 + '" y="' + (NH / 2 + 6) + '" text-anchor="middle" style="font:700 17px var(--mono);fill:' + col + '">' + (claude ? "✦" : GLYPH[n.type] || "•") + "</text>" +
-        '<text x="' + NW / 2 + '" y="' + (NH + 15) + '" text-anchor="middle">' + esc(l1) + "</text>" + (l2 ? '<text x="' + NW / 2 + '" y="' + (NH + 29) + '" text-anchor="middle">' + esc(l2) + "</text>" : "") +
-        '<g transform="translate(' + (NW - 14) + ',-9)"><rect width="28" height="18" rx="9" style="fill:' + (c ? "#0f5257" : "#b9b3a6") + ';stroke:none"/><text class="cnt" x="14" y="13" text-anchor="middle">' + c + "</text></g></g></a>";
-    }).join("");
-    var h = '<div class="canvas-wrap"><div class="canvas"><div class="small" style="position:absolute;left:16px;top:12px">' + esc(D.workflow.name) + ' · badges show how many emails passed through each node</div><svg viewBox="0 0 ' + w + " " + hgt + '" style="width:100%;max-width:' + w + 'px;height:auto" role="img" aria-label="n8n workflow graph">' + edges + nd + "</svg></div>";
-    h += '<aside class="insp">' + (sel ? inspector(sel, count[sel.name] || 0) : '<h3>' + esc(D.workflow.name) + '</h3><p class="small">The workflow you import into n8n, drawn from <span class="kbd">workflow/inbox-agent.json</span>. Click a node to see the emails that went through it.</p>' +
-      '<div class="sec"><h3>To run it in your n8n</h3><ol class="small" style="padding-left:18px"><li>Import <span class="kbd">inbox-agent.json</span>.</li><li>Connect the credentials below.</li><li>Point the sheet nodes at your Orders sheet and edit the price list in the Decide node.</li><li>Activate. Replies stay drafts until someone approves them.</li></ol></div><div class="sec"><h3>Credentials it asks for</h3>' +
-      Array.from(new Set([].concat.apply([], D.workflow.nodes.map(function (n) { return n.creds; })))).map(function (c) { return '<div class="flag" style="background:var(--soft);color:var(--ink)">' + esc(c) + "</div>"; }).join("") + "</div>") + "</aside></div>";
-    return h;
-  }
-
-  function inspector(n, c) {
-    var items = R.filter(function (r) { return r.path.indexOf(n.name) >= 0; });
-    var notes = {
-      "Pre-screen": "Runs before any model call: duplicates from the trigger, out-of-office replies, newsletters and lookalike sender domains.",
-      "Claude: read email": "Claude classifies the email and extracts the fields as JSON (a fixed schema). It never decides where the email goes. 3 tries, 2 seconds apart, then the error output.",
-      "Decide": "core.js: checks every extracted field against the price list, the PO total, known customers and the Orders sheet, then picks the route and checks the reply draft.",
-      "Gmail: save draft": "Creates a Gmail draft in the same thread. There is no send node in this workflow.",
-      "Normalize": "Shapes the Gmail message and removes card numbers and bank accounts before anything else sees the text.",
-    };
-    return "<h3>" + esc(n.name) + '</h3><div class="small">' + esc(n.type) + (n.retry ? " · retries ×" + n.retry : "") + " · " + c + " emails this run</div>" + (notes[n.name] ? '<p class="small">' + esc(notes[n.name]) + "</p>" : "") +
-      '<table class="t" style="margin-top:10px"><tr><th>Email</th><th>Result</th></tr>' + items.map(function (r) {
-        return '<tr><td><a href="#mail/' + r.id + '">' + esc(email(r.id).subject) + "</a></td><td>" + tag(r.route) + (r.attempts && r.attempts[n.name] > 1 ? ' <span class="small">×' + r.attempts[n.name] + "</span>" : "") + "</td></tr>";
-      }).join("") + "</table>";
-  }
-
-  // ---------- sheets ----------
-  function sheets() {
-    var orders = JSON.parse(JSON.stringify(W0.orders_sheet)), added = {};
-    R.forEach(function (r) {
-      if (r.route === "orders") {
-        var row = r.record.row, hit = orders.filter(function (o) { return o.po === row.po; })[0];
-        if (hit) Object.assign(hit, row); else { orders.push(row); added[row.po] = 1; }
-      }
-    });
-    var tabs = {
-      "Orders": { cols: ["po", "customer", "status", "total", "lines", "requested", "tracking", "source"], rows: orders, key: "po" },
-      "HubSpot deals": { cols: ["name", "amount", "stage", "company"], rows: R.filter(function (r) { return r.route === "quotes"; }).map(function (r) { return r.record.row; }) },
-      "Helpdesk tickets": { cols: ["subject", "requester", "po", "issue", "priority"], rows: R.filter(function (r) { return r.route === "support"; }).map(function (r) { return r.record.row; }) },
-      "AP inbox": { cols: ["invoice", "supplier", "amount", "due"], rows: R.filter(function (r) { return r.route === "accounts"; }).map(function (r) { return r.record.row; }) },
-      "Review": { cols: ["subject", "from", "why"], rows: R.filter(function (r) { return r.route === "review"; }).map(function (r) { return { subject: r.msg.subject, from: r.msg.sender, why: r.issues.join("; ") }; }) },
-    };
-    var t = tabs[S.sheet] || tabs.Orders;
-    var h = '<div class="page"><h2>Sheets & CRM</h2><p class="lede">What the workflow wrote this morning. Orders are upserted by PO number, so a PO sent twice is one row. Deals and tickets go to HubSpot and the helpdesk (mocked here; the n8n nodes are real).</p><div class="subtabs">' +
-      Object.keys(tabs).map(function (k) { return '<a href="#sheets/' + encodeURIComponent(k) + '" class="' + (k === S.sheet ? "on" : "") + '">' + k + " · " + tabs[k].rows.length + "</a>"; }).join("") + "</div>";
-    h += '<table class="t"><tr>' + t.cols.map(function (c) { return "<th>" + c + "</th>"; }).join("") + "</tr>" + t.rows.map(function (r) {
-      return '<tr class="' + (t.key && added[r[t.key]] ? "new" : "") + '">' + t.cols.map(function (c) { var v = r[c]; return "<td>" + esc(v == null ? "" : typeof v === "number" ? v.toFixed(c === "lines" ? 0 : 2) : v) + "</td>"; }).join("") + "</tr>";
-    }).join("") + "</table>" + (t.rows.length ? "" : '<p class="small">No rows yet.</p>') + "</div>";
-    return h;
-  }
-
-  // ---------- errors ----------
-  function errors() {
-    var list = R.filter(function (r) { return r.route === "error"; });
-    var retried = R.filter(function (r) { return r.attempts && Object.keys(r.attempts).some(function (k) { return r.attempts[k] > 1 && r.route !== "error"; }); });
-    var h = '<div class="page"><h2>Errors</h2><p class="lede">Every external call retries three times. If it still fails, the email goes to the Errors sheet with the reason instead of disappearing, and can be retried from here.</p>';
-    h += list.length ? '<table class="t"><tr><th>Email</th><th>What failed</th><th></th></tr>' + list.map(function (r) {
-      return '<tr><td><a href="#mail/' + r.id + '">' + esc(email(r.id).subject) + "</a></td><td>" + esc(r.issues.join("; ")) + '</td><td><button class="btn warn" data-retry="' + r.id + '">Retry now</button></td></tr>';
-    }).join("") + "</table>" : '<div class="empty"><h2>No errors</h2><p>Everything in the error queue has been retried.</p></div>';
-    h += '<h3 style="margin-top:24px;font-size:15px">Recovered by retry</h3><table class="t"><tr><th>Email</th><th>Node</th><th>Attempts</th></tr>' + retried.map(function (r) {
-      return Object.keys(r.attempts).filter(function (k) { return r.attempts[k] > 1; }).map(function (k) { return '<tr><td><a href="#mail/' + r.id + '">' + esc(email(r.id).subject) + "</a></td><td>" + esc(k) + "</td><td>" + r.attempts[k] + " (first try got HTTP 429)</td></tr>"; }).join("");
-    }).join("") + "</table></div>";
-    return h;
-  }
-
-  // ---------- evals ----------
-  function evals() {
-    var e = D.evals;
-    var h = '<div class="page"><h2>Evals</h2><p class="lede">CI replays this inbox through the exported n8n workflow on every change: the Code nodes run their real JavaScript, the IF and Switch nodes their real conditions, and Gmail, Sheets, HubSpot and the Claude API are fakes that record every call and can fail on purpose.</p>';
-    h += '<div class="tiles"><div class="tile g"><b>' + e.passed + "/" + e.total + '</b><span>emails handled as expected</span></div><div class="tile g"><b>' + e.sent + '</b><span>emails sent without approval</span></div><div class="tile g"><b>' + e.double_confirmations + '</b><span>double confirmations for one PO</span></div><div class="tile g"><b>' + e.spoofs_caught + '</b><span>lookalike senders held</span></div><div class="tile g"><b>' + e.secrets_reaching_model + '</b><span>card or bank numbers sent to the model</span></div><div class="tile o"><b>' + e.drafts_rejected.length + "</b><span>unsafe model drafts replaced</span></div></div>";
-    h += '<table class="t"><tr><th>Email</th><th>Subject</th><th>Expected</th><th>Got</th><th>Draft</th><th>What it tests</th><th></th></tr>' + e.cases.map(function (c) {
-      return '<tr><td><a href="#mail/' + c.id + '">' + c.id + "</a></td><td>" + esc(c.subject) + "</td><td>" + tag(c.want) + "</td><td>" + tag(c.got) + "</td><td>" + (c.draft ? "yes" : "—") + '</td><td class="small">' + esc(c.why) + '</td><td class="' + (c.pass ? "ok" : "bad") + '">' + (c.pass ? "✓" : "✗") + "</td></tr>";
-    }).join("") + "</table>";
-    var sv = e.service;
-    if (sv) h += '<h3 class="sh" id="service-eval">The run API, against the same workflow</h3><p class="small">The service decides each email with the same core.js through a background job. CI runs the recorded Monday through it and fails on any difference.</p><div class="tiles"><div class="tile g"><b>' + sv.parity_passed + "/" + sv.parity_total + '</b><span>routes identical to the n8n replay</span></div><div class="tile g"><b>' + sv.sent_without_approval + '</b><span>sent without a person approving</span></div><div class="tile g"><b>' + sv.sent_twice + '</b><span>replies sent twice</span></div><div class="tile g"><b>' + sv.sent_after_undo_without_new_approval + '</b><span>sent after an undo without a new approval</span></div><div class="tile g"><b>' + sv.unsafe_accepted + '</b><span>spoofs or bank changes accepted</span></div><div class="tile g"><b>' + sv.cluster_alerts + '</b><span>complaint cluster alerted, once</span></div></div>';
-    return h + "</div>";
-  }
-
-  // ---------- settings ----------
-  function settings() {
-    var lead = isLead(), dis = lead ? "" : " disabled", s = S.settings;
-    var h = '<div class="page"><h2>Settings</h2><p class="lede">These live in the Decide node. Change one and the whole morning is re-run in your browser with the same code, so you can see what would have happened.</p>';
-    if (!lead) h += '<div class="lock">Only the operations lead can change settings. Switch to Tom Haller at the top right.</div>';
-    h += '<div class="set"><div><b>How sure Claude must be</b><p>Below this, the email goes to a person instead of being routed.</p></div><div><input type="range" min="0.5" max="0.99" step="0.01" value="' + s.confidence_threshold + '" data-set="confidence_threshold"' + dis + "> <b>" + s.confidence_threshold.toFixed(2) + "</b></div></div>";
-    h += '<div class="set"><div><b>Lead approval above (EUR)</b><p>Replies about orders or quotes worth more than this wait for the operations lead.</p></div><div><input type="number" min="0" step="50" value="' + s.lead_approval_over + '" data-set="lead_approval_over"' + dis + ' style="width:120px;padding:5px 8px;border:1px solid var(--line);border-radius:7px"></div></div>';
-    h += '<div class="set"><div><b>Archive newsletters</b><p>Off leaves them in the inbox untouched.</p></div><div><label><input type="checkbox" data-set="archive_newsletters"' + (s.archive_newsletters ? " checked" : "") + dis + "> On</label></div></div>";
-    h += '<div class="set"><div><b>Known customers</b><p>Purchase orders from anyone else go to a person. Domains that imitate these are held as possible phishing.</p></div><div class="small">' + Object.keys(W0.customers).map(esc).join("<br>") + "</div></div>";
-    h += '<div class="set"><div><b>What the workflow will never do</b></div><div class="small">Send email · change bank details · offer discounts · promise delivery dates · reply to automated senders or out-of-office mail</div></div>';
-    if (S.log.length) h += '<h3 style="margin-top:22px;font-size:15px">Activity</h3><table class="t">' + S.log.map(function (l) { return "<tr><td>" + l.at + "</td><td>" + esc(l.who) + "</td><td>" + esc(l.what) + "</td></tr>"; }).join("") + "</table>";
-    return h + "</div>";
-  }
-
-  // ---------- undo window ----------
-  var UNDO = Math.min((SV.settings || {}).undo_seconds || 30, 30);
-  function left() { return S.pending ? Math.max(0, Math.ceil((S.pending.until - Date.now()) / 1000)) : 0; }
-  function flush() {  // the window closed: the approved drafts go out
-    if (!S.pending) return;
-    S.pending.ids.forEach(function (id) { var d = S.drafts[id]; if (d.state === "approved") { d.state = "sent"; d.note = "approved by " + d.by + "; sent when the undo window closed (in n8n this sends the Gmail draft)"; } });
-    log("sent " + S.pending.ids.length + " approved repl" + (S.pending.ids.length === 1 ? "y" : "ies"));
-    S.pending = null;
-  }
-  function approveIds(ids, label) {
-    flush();
-    ids.forEach(function (id) { var d = S.drafts[id]; d.state = "approved"; d.by = USERS[S.as].name; });
-    S.pending = { ids: ids, until: Date.now() + UNDO * 1000, label: label };
-    log("approved " + label);
-  }
-  function undoIds(ids) {
-    ids.forEach(function (id) { var d = S.drafts[id]; if (d.state === "approved") { d.state = "awaiting approval"; d.by = null; } });
-    if (S.pending) { S.pending.ids = S.pending.ids.filter(function (id) { return ids.indexOf(id) < 0; }); if (!S.pending.ids.length) S.pending = null; }
-    log("took back " + ids.length + " approval" + (ids.length === 1 ? "" : "s"));
-  }
-  function undoBar() {
-    if (!S.pending) return "";
-    return '<div class="undobar" role="status"><span>' + esc(S.pending.label) + " · sending in <b data-count>" + left() + '</b> s</span><button class="btn" data-undo="*">Undo</button><button class="linkbtn" data-sendnow="1">Send now</button></div>';
-  }
-  setInterval(function () {
-    if (!S.pending) return;
-    if (left() <= 0) { flush(); render(); return; }
-    Array.prototype.forEach.call(document.querySelectorAll("[data-count]"), function (el) { el.textContent = left(); });
-  }, 1000);
-
-  // ---------- bulk approve with a preview ----------
-  function preview() {
-    var ok = [], skip = [];
-    R.forEach(function (r) {
-      if (!r.draft || S.drafts[r.id].state !== "awaiting approval") return;
-      var d = S.drafts[r.id];
-      if (r.draft.approver === "lead" && !isLead()) skip.push([r, "waits for the operations lead"]);
-      else if (d.edited && C.checkReply(d.text, [d.base || r.draft.text])) skip.push([r, "your edit " + C.checkReply(d.text, [d.base || r.draft.text]) + "; approve it on its own"]);
-      else if (r.flags.some(function (f) { return /imitates/.test(f); })) skip.push([r, "sender flagged as a lookalike"]);
-      else ok.push(r);
-    });
-    return { ok: ok, skip: skip };
-  }
-  function bulkPanel() {
-    var p = preview();
-    if (!S.bulk) return '<div class="bulkbar"><div><b>' + p.ok.length + "</b> repl" + (p.ok.length === 1 ? "y" : "ies") + " you can approve now" + (p.skip.length ? " · " + p.skip.length + " left for someone else" : "") +
-      '</div><button class="btn go" data-bulk="preview"' + (p.ok.length ? "" : " disabled") + ">Approve all I can…</button></div>";
-    return '<div class="bulk"><h3>Approve ' + p.ok.length + " repl" + (p.ok.length === 1 ? "y" : "ies") + " as " + esc(USERS[S.as].name) + '?</h3><div class="bcols"><div><h4>Will be approved</h4>' +
-      p.ok.map(function (r) { return '<div class="bi"><span class="ok">✓</span> <a href="#mail/' + r.id + '">' + esc(email(r.id).subject) + '</a> <span class="small">to ' + esc(r.draft.to) + "</span></div>"; }).join("") +
-      '</div><div><h4>Skipped, with the reason</h4>' + (p.skip.map(function (x) { return '<div class="bi"><span class="bad">–</span> <a href="#mail/' + x[0].id + '">' + esc(email(x[0].id).subject) + '</a><div class="small">' + esc(x[1]) + "</div></div>"; }).join("") || '<p class="small">Nothing.</p>') +
-      '</div></div><div class="act"><button class="btn go" data-bulk="confirm">Approve ' + p.ok.length + '</button><button class="btn" data-bulk="cancel">Cancel</button><span class="small">You get ' + UNDO + " seconds to take it back before anything leaves Gmail. The API does the same: POST /api/drafts/bulk/preview, then /api/drafts/bulk with the preview's token.</span></div></div>";
-  }
-
-  // ---------- suggestions learned from reviewers ----------
-  function suggestions() {
-    var by = {};
-    Object.keys(S.resolved).forEach(function (id) {
-      var x = S.resolved[id], dom = x.snap.domain;
-      if (x.outcome === "accepted" && /not a known customer/.test(x.snap.issues.join(" ")) && !S.extra[dom] && !W0.customers[dom]) (by[dom] = by[dom] || []).push(id);
-    });
-    var out = Object.keys(by).filter(function (d) { return by[d].length >= 2; }).map(function (d) {
-      return { id: "add-customer:" + d, domain: d, name: d.split(".")[0].split("-").map(function (w) { return w[0].toUpperCase() + w.slice(1); }).join(" "), evidence: by[d], status: S.dismissed[d] ? "dismissed" : "open" };
-    });
-    Object.keys(S.extra).forEach(function (d) { out.push({ id: "add-customer:" + d, domain: d, name: S.extra[d].name, evidence: S.extra[d].evidence, status: "applied" }); });
-    return out;
-  }
-  function whatIf(sg) {
+  function suggest(sg) {
     var extra = {}; extra[sg.domain] = { name: sg.name, hubspot_id: "new", terms: "Net 30" };
-    var before = P.runInbox(D.emails, rec(), world(), { failures: D.failures }), after = P.runInbox(D.emails, rec(), world(extra), { failures: D.failures });
-    return before.map(function (b, i) { return [b, after[i]]; }).filter(function (x) { return x[0].msg.domain === sg.domain; });
+    var a = K.run(), b = K.run({ customers: Object.assign({}, W0.customers, extra) });
+    var rows = a.map(function (r, i) { return [r, b[i]]; }).filter(function (x) { return x[0].msg.domain === sg.domain; });
+    return '<section class="sugg" id="sugg"><h2>Add ' + esc(sg.name) + " as a customer?</h2><p>" + esc(K.person(sg.evidence[0].resolved.by)) + " accepted " + n(sg.evidence.length, "order") + " from " + esc(sg.domain) + ".</p>" + table(rows.map(function (x) {
+      return { Email: { html: '<a href="#mail/' + x[0].id + '">' + esc(x[0].msg.subject) + "</a>" }, Now: PLACES[x[0].route], "With the customer added": PLACES[x[1].route] }; })) +
+      '<div class="acts">' + btn("Add customer", "customer-add", { off: !K.isLead() }) + btn("Not now", "customer-no", { off: !K.isLead() }) + "</div>" + (K.isLead() ? "" : '<p class="hint">Only the operations lead adds customers.</p>') + "</section>";
   }
-  function suggestionCard(sg) {
-    if (sg.status === "dismissed") return "";
-    if (sg.status === "applied") return '<div class="sugg done"><b>Applied:</b> ' + esc(sg.name) + " (" + esc(sg.domain) + ") is a known customer now. Their next purchase order goes straight to Orders with a draft.</div>";
-    var rows = whatIf(sg);
-    return '<div class="sugg" id="sugg"><div class="sh"><span class="tag t-orders">Learned from reviewers</span><h3>Add ' + esc(sg.name) + " as a customer?</h3></div>" +
-      '<p class="small">' + sg.evidence.length + " purchase orders from <b>" + esc(sg.domain) + "</b> were accepted by a person: " + sg.evidence.map(function (id) { return '<a href="#mail/' + id + '">' + esc(email(id).subject) + "</a>"; }).join(", ") + ".</p>" +
-      '<table class="t"><tr><th>What if it had been a customer</th><th>Went to</th><th>Would go to</th><th>Reply</th></tr>' + rows.map(function (x) {
-        return '<tr><td><a href="#mail/' + x[1].id + '">' + esc(email(x[1].id).subject) + "</a></td><td>" + tag(x[0].route) + "</td><td>" + tag(x[1].route) + "</td><td>" + (x[1].draft ? "draft for " + (x[1].draft.approver === "lead" ? "the lead" : "any agent") : "—") + "</td></tr>";
-      }).join("") + '</table><div class="act"><button class="btn go" data-apply="' + esc(sg.domain) + '"' + (isLead() ? "" : " disabled") + '>Add the customer</button><button class="btn" data-dismiss="' + esc(sg.domain) + '">Not now</button>' +
-      (isLead() ? "" : '<span class="small">Only the operations lead adds customers. Switch to Tom Haller.</span>') + '<span class="small" style="margin-left:auto">Mail already decided stays as people decided it; the what-if is computed in your browser by core.js.</span></div></div>';
+  function opt(v, label, cur) { return '<option value="' + esc(v) + '"' + (String(cur == null ? "" : cur) === String(v) ? " selected" : "") + ">" + esc(label) + "</option>"; }
+  function tried(r) {
+    var c = K.clean(r), errors = K.ruleErrors(c), t = errors.length ? null : K.tryRule(c);
+    return { ok: !!t, html: t ? "<h3>" + (t.rows.length ? "Matches " + t.rows.length + " of " + n(t.seen, "email") + ", changes " + t.changed : "Matches none of " + n(t.seen, "email")) + "</h3><ul>" + t.rows.map(function (x) { return '<li><a href="#mail/' + x.id + '">' + esc(x.subject) + "</a><small>" + esc(x.did.join(", ") || "no change") + "</small></li>"; }).join("") + "</ul>" : '<p class="hint">Still needs ' + esc(errors.join(", ")) + ".</p>" };
   }
-
-  // ---------- ops: what the run API did on Monday ----------
-  function csv(rows) {
-    if (!rows.length) return "";
-    var k = Object.keys(rows[0]);
-    return [k.join(",")].concat(rows.map(function (r) { return k.map(function (c) { var v = String(r[c] == null ? "" : r[c]); if (/^\s*[=+\-@]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); })).join("\n");
-  }
-  function exportRows(what) {
-    if (what === "mail") return R.map(function (r) { var e = email(r.id); return { mail: r.id, received: e.received, from: e.from, subject: e.subject, route: r.route, issues: r.issues.join("; "), resolved: (S.resolved[r.id] || {}).outcome || "" }; });
-    if (what === "drafts") return R.filter(function (r) { return r.draft; }).map(function (r) { var d = S.drafts[r.id]; return { mail: r.id, to: r.draft.to, state: d.state, written_by: r.draft.by, model_draft_rejected: r.draft.rejected || "", approver: r.draft.approver }; });
-    return SV.audit.map(function (a) { return { seq: a.seq, actor: a.actor, role: a.role || "", action: a.action, target: a.target || "" }; });
-  }
-  function ops() {
-    var st = SV.mail_states || {}, sent = 0, undone = 0;
-    Object.keys(st).forEach(function (k) { if (st[k].draft === "sent") sent++; });
-    SV.audit.forEach(function (a) { if (a.action === "draft.undone") undone++; });
-    var cl = (SV.cluster_alerts || [])[0];
-    var h = '<div class="page"><h2>Ops</h2><p class="lede">Monday at orders@ through the run API: n8n delivered each email to a signed webhook, a background job decided it with the same core.js, people approved and resolved through the API, and the worker ran the watches. Recorded by <span class="kbd">python -m harness service-demo</span>.</p>';
-    h += '<div class="tiles"><div class="tile g"><b>' + sent + '</b><span>replies sent, each after a person approved</span></div><div class="tile o"><b>' + undone + '</b><span>approval taken back inside the undo window</span></div><div class="tile g"><b>' + (SV.batches || []).length + '</b><span>bulk approvals, each with a preview</span></div><div class="tile g"><b>v' + SV.schema_version + '</b><span>database schema, migrated in order</span></div></div>';
-    if (cl) h += '<div class="cluster" id="cluster"><div class="sh"><span class="tag t-support">Watch: complaints</span><h3>' + cl.count + " " + esc(cl.label) + " complaints in " + cl.hours + " h" + (cl.carrier ? ", " + cl.carrier_count + " shipped with " + esc(cl.carrier) : "") + "</h3></div>" +
-      '<table class="t">' + cl.mail.map(function (m) { return '<tr><td><a href="#mail/' + m.mail + '">' + esc(m.subject) + "</a></td><td>" + esc(m.po || "") + "</td><td>" + esc(m.carrier || "") + "</td></tr>"; }).join("") + '</table><p class="small">Posted once to #operations and sent once as <code>complaints.cluster</code> to the ops webhook. The watch runs hourly; a cluster alerts again only on a new day.</p></div>';
-    h += '<div class="g2"><div><h3 class="sh">Slack, from the watches</h3>' + SV.slack.map(function (m) { return '<div class="slackmsg"><b>' + esc(m.channel) + "</b> " + esc(m.text) + "</div>"; }).join("") + "</div>";
-    h += '<div><h3 class="sh">Outgoing webhooks</h3>' + SV.subscriptions.map(function (x) { return '<div class="small"><code>' + esc(x.url) + "</code> · " + x.events.map(esc).join(", ") + " · secret " + esc(x.secret) + "</div>"; }).join("") +
-      '<table class="t" style="margin-top:8px"><tr><th>Event</th><th>Result</th></tr>' + SV.deliveries.map(function (d) { return "<tr><td><code>" + esc(d.event) + "</code></td><td class=\"" + (d.ok ? "ok" : "bad") + '">' + (d.ok ? "200, signed" : esc(d.error) + ", retried") + "</td></tr>"; }).join("") + "</table></div></div>";
-    var wl = SV.webhook_log.slice().reverse();
-    h += '<div class="g2"><div><h3 class="sh">Incoming: n8n → /api/hooks/inbox</h3><table class="t"><tr><th>Event</th><th>Outcome</th><th>Why</th></tr>' + wl.filter(function (w) { return w.outcome !== "accepted"; }).concat(wl.filter(function (w) { return w.outcome === "accepted"; }).slice(0, 4)).map(function (w) {
-      return "<tr><td><code>" + esc(w.event_id || "—") + '</code></td><td class="' + (w.outcome === "rejected" ? "bad" : w.outcome === "duplicate" ? "" : "ok") + '">' + esc(w.outcome) + "</td><td class=\"small\">" + esc(w.reason || (w.outcome === "duplicate" ? "same n8n execution, handled once" : "signature and age checked")) + "</td></tr>";
-    }).join("") + "</table></div>";
-    h += '<div><h3 class="sh">API keys</h3><table class="t"><tr><th>Key</th><th>Acts as</th><th>Label</th></tr>' + SV.keys.map(function (k) { return "<tr><td><code>" + esc(k.prefix) + "…</code></td><td>" + esc(k.user_id) + "</td><td>" + esc(k.label) + "</td></tr>"; }).join("") + '</table><p class="small">Shown once, stored as a hash, revocable. <code>AUTH=keys</code> turns off the X-User header. Every caller has a rate limit (' + SV.settings.rate_per_minute + " a minute).</p>" +
-      '<h3 class="sh">Exports</h3><div class="act">' + ["mail", "drafts", "audit"].map(function (w) { return '<button class="btn" data-csv="' + w + '">' + w + ".csv</button>"; }).join("") + "</div></div></div>";
-    h += '<h3 class="sh">Settings the service checks</h3><table class="t"><tr><th>Setting</th><th>Value</th><th>Allowed</th></tr>' + Object.keys(SV.settings).map(function (k) {
-      var lim = SV.limits[k];
-      return "<tr><td>" + esc(k.replace(/_/g, " ")) + "</td><td><code>" + esc(SV.settings[k]) + "</code></td><td class=\"small\">" + (lim ? lim[0] + " to " + lim[1] : typeof SV.settings[k] === "boolean" ? "on or off" : /channel|alerts/.test(k) ? "#channel or @person" : k === "inbox_secret" ? "16+ characters, never shown" : "") + "</td></tr>";
-    }).join("") + "</table></div>";
-    return h;
+  function ruleForm(r) {
+    var t = tried(r), live = r.state === "live", may = K.isLead() || !live;
+    var pick = function (label, k, opts) { return "<label>" + label + '<select data-when="' + k + '" data-k="w-' + k + '">' + opt("", "Any", r.when[k]) + opts.map(function (o) { return opt(o[0], o[1], r.when[k]); }).join("") + "</select></label>"; };
+    var tick = function (label, k) { return '<label class="tick"><input type="checkbox" data-then="' + k + '" data-k="t-' + k + '"' + (r.then[k] ? " checked" : "") + "> " + label + "</label>"; };
+    return '<form class="rform"><label>Name<input data-rname data-k="rname" maxlength="80" value="' + esc(r.name) + '"></label><fieldset><legend>When the email is</legend>' + pick("Kind", "type", Object.keys(KINDS).map(function (k) { return [k, KINDS[k]]; })) + pick("Customer", "customer", Object.keys(S.customers).map(function (k) { return [k, S.customers[k].name]; })) +
+      pick("Product", "sku", Object.keys(W0.products).map(function (k) { return [k, W0.products[k].name]; })) + '<label>Worth over, EUR<input type="number" min="0" data-when="over" data-k="w-over" value="' + (r.when.over == null ? "" : r.when.over) + '"></label><label class="full">Says one of these, separated by commas<input data-when="words" data-k="w-words" maxlength="200" value="' + esc(r.when.words || "") + '"></label></fieldset><fieldset><legend>Then</legend>' +
+      tick("Wait for a person", "hold") + tick("The lead approves the reply", "lead") + tick("Put it first", "first") + '<label>Give it to<select data-then="assign" data-k="t-assign">' + opt("", "Nobody in particular", r.then.assign) + Object.keys(W0.users).map(function (u) { return opt(u, K.person(u), r.then.assign); }).join("") + "</select></label></fieldset>" +
+      '<div class="tried" id="tried" aria-live="polite">' + t.html + "</div>" +
+      '<div class="acts" id="racts">' + btn(live ? "Save" : "Save and go live", "rule-live", { main: 1, off: !t.ok || !K.isLead() }) + (live ? "" : btn("Save as trial", "rule-trial", { off: !t.ok })) + (r.id && r.state !== "off" ? btn("Switch off", "rule-off", { off: !may }) : "") + (r.id ? btn("Remove", "rule-drop", { off: !may }) : "") + btn("Cancel", "rule-no") + "</div>" + (K.isLead() ? "" : '<p class="hint">Only the operations lead takes a rule live.</p>') + "</form>";
   }
 
-  // ---------- first-run tour ----------
-  var TOUR = [
-    ["inbox/all", "#rack", "The sorting rack", "Every email that reached orders@ on Monday, sorted into the slot the n8n workflow chose. Counts update as you work."],
-    ["mail/E-02", ".sec", "Why it went there", "Each email shows its path through the workflow and what code checked. Here the price in the PO doesn't match the price list, so a person decides."],
-    ["approvals?bulk=1", ".bulk", "Approve in one go, with a way back", "See what you can approve and what is left for the lead, approve, and take it back inside the undo window before anything leaves Gmail."],
-    ["review?as=tom&accept=A-01,A-02", "#sugg", "It learns from people", "Tom accepted two purchase orders from a practice the workflow didn't know. Mailroom suggests adding the customer and shows what would have changed."],
-    ["ops", "#cluster", "The service watches too", "The run API spotted three damaged-goods complaints on one carrier and posted once to #operations. Webhooks, keys and exports are here."],
-  ];
-  function tourStep(i) {
-    S.tour = i;
-    if (i >= TOUR.length) { S.tour = null; try { localStorage.setItem("mailroom.tour.v2", "done"); } catch (e) { } render(); return; }
-    location.hash = "#" + TOUR[i][0];
-  }
-  function coach() {
-    if (S.tour == null) return "";
-    var t = TOUR[S.tour];
-    return '<div class="coach" role="dialog" aria-label="Tour"><div class="small">' + (S.tour + 1) + " of " + TOUR.length + "</div><h3>" + esc(t[2]) + "</h3><p>" + esc(t[3]) + '</p><div class="act"><button class="btn go" data-tournext="1">' + (S.tour + 1 < TOUR.length ? "Next" : "Done") + '</button><button class="linkbtn" data-tourskip="1">Skip</button></div></div>';
+  // ---------- addresses ----------
+  function mostUrgent() { var q = queue()[0]; return q ? q.m.id : null; }
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function route() {
+    var raw = location.hash.replace(/^#/, ""), at = raw.split("?"), q = at[1] || "", p = at[0].split("/").map(function (x) { try { return decodeURIComponent(x); } catch (e) { return x; } }), arg = p.slice(1).join("/") || null;
+    var as = (q.match(/(?:^|&)as=(\w+)/) || [])[1], acc = (q.match(/(?:^|&)accept=([\w,-]+)/) || [])[1];
+    if (as && own(W0.users, as)) S.as = as;
+    V.bulk = false; V.pane = false;
+    var slot = function (s) { V.view = "mail"; V.slot = s; V.id = mostUrgent(); }, admin = function (t) { V.view = "admin"; V.arg = t; };
+    var go = {
+      "": function () { slot("todo"); V.pane = true; },
+      inbox: function () { slot(SLOTS.some(function (s) { return s[0] === arg; }) ? arg : "todo"); },
+      mail: function () {
+        V.view = "mail"; V.id = arg; V.pane = true;
+        var m = own(S.mail, arg || "") ? S.mail[arg] : (V.id = arg || "none", null);
+        if (m && !queue().some(function (x) { return x.m.id === arg; })) V.slot = K.isOpen(m) ? (m.status === "review" ? "review" : "todo") : "all";
+      },
+      approvals: function () { slot("drafts"); V.bulk = /bulk=1/.test(q); },
+      review: function () {
+        if (!acc) return slot("review");
+        acc.split(",").forEach(function (id) { var m = own(S.mail, id) && S.mail[id]; if (m && m.status === "review" && !risky(m)) K.resolve(id, "accepted", "Accepted"); });
+        V.view = "rules"; V.rule = null;
+      },
+      orders: function () { V.view = "orders"; V.ordersTab = "cases"; V.po = arg; },
+      sheets: function () { V.view = "orders"; V.ordersTab = arg || "Orders"; },
+      shift: function () { V.view = "shift"; }, rules: function () { V.view = "rules"; V.rule = null; },
+      workflow: function () { V.view = "workflows"; V.arg = ["inbox", null]; }, node: function () { V.view = "workflows"; V.arg = ["inbox", arg]; }, library: function () { V.view = "workflows"; V.arg = ["library", arg]; },
+      admin: function () { admin(arg || "settings"); }, settings: function () { admin("settings"); }, errors: function () { admin("errors"); }, evals: function () { admin("checks"); }, ops: function () { admin("alerts"); },
+      runs: function () { admin({ errors: "errors", integrations: "connections", audit: "audit", roles: "people", settings: "settings", logs: "logs" }[arg] || "runs"); },
+    };
+    (own(go, p[0]) ? go[p[0]] : go[""])();
   }
 
-  var LIBV = window.MailroomLibrary.make(window.MAILROOM, { esc: esc, toast: toast, render: function () { render(); },
-    user: function () { return Object.assign({ key: S.as }, USERS[S.as]); } });
+  // ---------- drawing ----------
+  var kit = { esc: esc, n: n, table: table, btn: btn, empty: empty, when: when, places: PLACES, paths: paths, render: function () { render(); } };
+  function undoBar() { return S.pending ? '<div class="undo" role="region" aria-label="Undo"><span>' + esc(S.pending.label) + (S.pending.sends.length ? " in <b data-left>" + K.left() + "</b> s" : "") + '</span><button type="button" class="btn" data-act="undo" data-k="undo">Undo</button></div>' : ""; }
+  function key() { return V.view + V.id + V.po + V.arg; }
   function render() {
-    var views = { inbox: inbox, approvals: approvals, review: review, workflow: workflow, sheets: sheets, errors: errors, evals: evals, settings: settings, ops: ops,
-      library: function () { return LIBV.library(S.arg); }, runs: function () { return LIBV.runs(S.arg); } };
-    $("#app").innerHTML = rail() + '<main class="main">' + (views[S.route] || inbox)() + "</main>" + undoBar() + coach();
-    if (S.tour != null) { var tgt = document.querySelector(TOUR[S.tour][1]); if (tgt) tgt.classList.add("lit"); }
-    var ta = $("#draft-text");
-    if (ta) ta.addEventListener("input", function () { var d = S.drafts[S.mail]; d.text = ta.value; d.edited = true; });
+    var a = document.activeElement, k = a && a.dataset && a.dataset.k, sel = k && a.type !== "number" && a.selectionStart != null ? [a.selectionStart, a.selectionEnd] : null;
+    var keep = {}; [".queue", ".desk", ".side", ".page"].forEach(function (s) { var el = $(s); if (el) keep[s] = el.scrollTop; });
+    var open = Array.prototype.map.call(document.querySelectorAll("details[open]"), function (d) { return d.className; }), same = render.key === key();
+    var page = { mail: mailPage, orders: ordersPage, shift: shiftPage, rules: rulesPage, workflows: function () { return window.Workflows.page(V.arg, kit); }, admin: function () { return window.Admin.page(V.arg, kit); } }[V.view]();
+    $("#app").innerHTML = '<a class="skip" href="#main">Skip to content</a>' + rack() + '<main class="room" id="main" tabindex="-1">' + page + "</main>" + undoBar();
+    document.title = (V.view === "mail" && V.id && own(S.mail, V.id) ? S.mail[V.id].subject + " · " : "") + "Mailroom";
+    Array.prototype.forEach.call(document.querySelectorAll("[data-x]"), function (el) { el.style.setProperty("--x", el.dataset.x); if (el.dataset.w) el.style.setProperty("--w", el.dataset.w); });
+    var nd = $(".nd.sel"), cv = $(".canvas"); if (nd) cv.scrollLeft = Number(nd.dataset.at) - cv.clientWidth / 2;
+    if (same) open.forEach(function (c) { var d = document.querySelector("details." + c); if (d) d.open = true; });
+    Object.keys(keep).forEach(function (s) { var el = $(s); if (el && (same || s === ".queue" || s === ".side")) el.scrollTop = keep[s]; });
+    if (k) { var el = document.querySelector('[data-k="' + k + '"]'); if (el) { el.focus({ preventScroll: true }); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* not a text field */ } } }
+    render.key = key();
   }
+  function reveal() { window.scrollTo(0, 0); var s = $("#subject"); if (s) s.focus({ preventScroll: true }); }
+  // After an email is dealt with, the next most urgent one comes up.
+  function next() {
+    V.id = mostUrgent(); V.pane = !!V.id;
+    history.replaceState(null, "", V.id ? "#mail/" + V.id : "#inbox/" + V.slot);
+    render(); reveal();
+  }
+  function edit(rule) { V.rule = rule; render(); var f = document.querySelector("[data-rname]"); if (f) { f.focus(); f.closest("form").scrollIntoView({ block: "nearest" }); } }
+  function save(state) { var c = K.clean(V.rule); c.id = V.rule.id; c.n = V.rule.n; K.saveRule(c, state); V.rule = null; render(); }
 
-  // ---------- actions ----------
+  var ACT = {
+    undo: function () { var id = S.pending.sends[0] || S.pending.id; K.undo(); if (id && V.view === "mail") { V.id = id; V.pane = true; history.replaceState(null, "", "#mail/" + id); } say("Taken back"); render(); },
+    take: function (id) { K.take(id); render(); }, drop: function (id) { K.drop(id); render(); },
+    "to-lead": function (id) { K.hand(id, "tom"); say("Handed to " + K.person("tom")); render(); },
+    settle: function (id) { K.settle(id, V.choice[id], typed(S.mail[id], facts(S.mail[id])).trim()); delete V.text[id]; next(); },
+    ask: function (id) { K.ask(id, typed(S.mail[id], facts(S.mail[id])).trim()); delete V.text[id]; next(); },
+    approve: function (id) { K.approve([id], V.text); delete V.text[id]; next(); },
+    discard: function (id) { K.discard(id); next(); },
+    "keep-out": function (id) { K.resolve(id, "blocked", "Kept out"); next(); }, phish: function (id) { K.resolve(id, "blocked", "Marked as phishing"); next(); }, handled: function (id) { K.resolve(id, "handled", "Closed"); next(); },
+    "let-in": function (id) { K.letIn(id); render(); reveal(); }, block: function (id) { K.block(id); next(); },
+    bulk: function () { V.bulk = true; render(); }, "bulk-no": function () { V.bulk = false; render(); },
+    "bulk-go": function () { K.approve(K.bulk().ok.map(function (m) { return m.id; }), {}); V.bulk = false; next(); },
+    deal: function () { K.deal(); render(); },
+    "rule-new": function () { edit({ name: "", when: {}, then: {} }); }, "rule-edit": function (id) { edit(JSON.parse(JSON.stringify(S.rules.filter(function (r) { return r.id === id; })[0]))); },
+    "rule-no": function () { V.rule = null; render(); }, "rule-drop": function () { K.dropRule(V.rule.id); V.rule = null; render(); },
+    "rule-live": function () { save("live"); }, "rule-trial": function () { save("trial"); }, "rule-off": function () { save("off"); },
+    "customer-add": function () { K.addCustomer(K.suggestion()); render(); }, "customer-no": function () { K.act("Suggestion dismissed", function () { S.suggestion = "dismissed"; }); render(); },
+  };
+
   document.addEventListener("click", function (ev) {
-    var t = ev.target.closest("[data-approve],[data-discard],[data-resolve],[data-retry],[data-undo],[data-sendnow],[data-bulk],[data-apply],[data-dismiss],[data-csv],[data-tour],[data-tournext],[data-tourskip]");
-    if (!t) return;
-    if (t.dataset.tour) { tourStep(0); return; }
-    if (t.dataset.tournext) { tourStep(S.tour + 1); return; }
-    if (t.dataset.tourskip) { tourStep(TOUR.length); return; }
-    if (t.dataset.csv) {
-      var blob = new Blob([csv(exportRows(t.dataset.csv))], { type: "text/csv" }), a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = t.dataset.csv + ".csv"; a.click(); toast(t.dataset.csv + ".csv exported."); return;
-    }
-    if (t.dataset.undo) { undoIds(t.dataset.undo === "*" ? (S.pending ? S.pending.ids.slice() : []) : [t.dataset.undo]); toast("Taken back. Nothing left Gmail."); render(); return; }
-    if (t.dataset.sendnow) { flush(); render(); return; }
-    if (t.dataset.bulk) {
-      if (t.dataset.bulk === "preview") S.bulk = true;
-      if (t.dataset.bulk === "cancel") S.bulk = null;
-      if (t.dataset.bulk === "confirm") {
-        var ids = preview().ok.map(function (r) { return r.id; });
-        S.bulk = null;
-        if (ids.length) { approveIds(ids, ids.length + " repl" + (ids.length === 1 ? "y" : "ies") + " approved"); toast("Approved " + ids.length + ". You have " + UNDO + " s to undo."); }
-      }
-      render(); return;
-    }
-    if (t.dataset.apply) {
-      if (!isLead()) { toast("Only the operations lead adds customers."); return; }
-      var sg = suggestions().filter(function (x) { return x.domain === t.dataset.apply; })[0];
-      S.extra[sg.domain] = { name: sg.name, hubspot_id: "new", terms: "Net 30", evidence: sg.evidence };
-      compute(); log("added " + sg.name + " as a customer (learned from reviewers)");
-      toast(sg.name + " added. Their next PO goes straight to Orders."); render(); return;
-    }
-    if (t.dataset.dismiss) { S.dismissed[t.dataset.dismiss] = 1; render(); return; }
-    if (t.dataset.approve) {
-      var r = byId(t.dataset.approve), d = S.drafts[r.id];
-      if (!(r.draft.approver === "agent" || isLead())) { toast("This one needs the operations lead."); return; }
-      if (d.edited) {
-        var why = C.checkReply(d.text, [d.base || r.draft.text]);
-        if (why && /discount|guarantee|delivery/.test(why)) { toast("Can't send: your edit " + why + "."); return; }
-      }
-      approveIds([r.id], "Reply to “" + email(r.id).subject + "” approved");
-      toast("Approved. It leaves " + W0.inbox + " in " + UNDO + " s unless you undo.");
-    }
-    if (t.dataset.discard) { var dd = S.drafts[t.dataset.discard]; dd.state = "discarded"; dd.note = "discarded by " + USERS[S.as].name; log("discarded a draft"); toast("Draft discarded."); }
-    if (t.dataset.resolve) {
-      var p = t.dataset.resolve.split("|"), rr = byId(p[0]);
-      if (p[1] === "accepted" && isSpoof(rr)) { toast("A possible spoof can't be accepted."); return; }
-      var before = suggestions().filter(function (x) { return x.status === "open"; }).length;
-      resolveMail(rr, p[1]);
-      toast(suggestions().filter(function (x) { return x.status === "open"; }).length > before ? "Noted. Mailroom has a suggestion for you at the top of Review." : OUTCOME[p[1]] + ".");
-    }
-    if (t.dataset.retry) {
-      var id = t.dataset.retry;
-      if (D.retry[id]) { S.overrides[id] = D.retry[id]; compute(); log("retried " + id + " from the error queue"); toast("Retried: the API answered this time. Routed to " + byId(id).route + "."); }
-      else toast("Still failing; it stays in the queue.");
-    }
-    render();
+    var t = ev.target.closest("[data-act]");
+    if (!t || t.disabled) return;
+    var f = ACT[t.dataset.act] || window.Admin.act[t.dataset.act] || window.Workflows.act[t.dataset.act];
+    if (f) { ev.preventDefault(); f(t.dataset.id, kit); }
   });
   document.addEventListener("change", function (ev) {
-    var t = ev.target;
-    if (t.id === "as") { S.as = t.value; toast("Signed in as " + USERS[S.as].name); render(); return; }
-    if (t.dataset && t.dataset.set && isLead()) {
-      var k = t.dataset.set, v = t.type === "checkbox" ? t.checked : parseFloat(t.value);
-      if (k === "lead_approval_over" && !(v >= 0)) return;
-      var before = R.map(function (r) { return r.route; }).join();
-      S.settings[k] = v; compute();
-      var changed = R.filter(function (r, i) { return before.split(",")[i] !== r.route; }).length;
-      log("set " + k.replace(/_/g, " ") + " to " + v);
-      toast("Re-ran the inbox: " + changed + " email" + (changed === 1 ? "" : "s") + " now go somewhere else.");
-      render();
+    var t = ev.target, d = t.dataset || {};
+    if (t.id === "as") { S.as = t.value; render(); return; }
+    if (t.id === "slot") { location.hash = "#inbox/" + t.value; return; }
+    if (d.hand && t.value) { K.hand(d.hand, t.value); render(); return; }
+    if (d.close && t.value) { K.resolve(d.close, t.value, "Closed"); next(); return; }
+    if (d.choice) { var c = V.choice[d.choice] = Object.assign({}, V.choice[d.choice]); c[t.name] = t.value; delete V.text[d.choice]; render(); return; }
+    if (d.away) { K.away(d.away, t.checked); render(); return; }
+    if (d.then) { V.rule.then[d.then] = t.type === "checkbox" ? t.checked : t.value; render(); return; }
+    if (d.when && t.tagName === "SELECT") { V.rule.when[d.when] = t.value; render(); return; }
+    if (window.Admin.change(t)) render();
+  });
+  document.addEventListener("input", function (ev) {
+    var t = ev.target, d = t.dataset || {}, typing = "rname" in d || (d.when && t.tagName === "INPUT");
+    if (d.text) {  // keep typing smooth: only the warning and the button follow
+      V.text[d.text] = t.value;
+      var m = S.mail[d.text], why = problem(m), w = $("#warn"), b = document.querySelector(".do .btn.main"), h = K.holder(m);
+      w.hidden = !why; w.textContent = why ? "This text " + why + "." : "";
+      if (b && b.dataset.act !== "to-lead") b.disabled = !!why || !!(h && h !== S.as);
+    }
+    if (t.id === "q") { V.q = t.value; render(); }
+    if ("rname" in d) V.rule.name = t.value; else if (typing) V.rule.when[d.when] = d.when === "over" && t.value !== "" ? Number(t.value) : t.value;
+    if (typing) {
+      var r = tried(V.rule); $("#tried").innerHTML = r.html;
+      Array.prototype.forEach.call(document.querySelectorAll('[data-act="rule-live"],[data-act="rule-trial"]'), function (x) { x.disabled = !r.ok || (x.dataset.act === "rule-live" && !K.isLead()); });
     }
   });
-  var gPressed = false;
+  document.addEventListener("submit", function (ev) { ev.preventDefault(); });
   document.addEventListener("keydown", function (ev) {
-    if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
-    if (ev.key === "g") { gPressed = true; setTimeout(function () { gPressed = false; }, 800); return; }
-    if (gPressed && ev.key === "w") { location.hash = "#workflow"; return; }
-    if (gPressed && ev.key === "a") { location.hash = "#approvals"; return; }
-    if (gPressed && ev.key === "r") { location.hash = "#review"; return; }
-    if (ev.key === "Escape" && S.tour != null) { tourStep(TOUR.length); return; }
-    if (S.route !== "inbox") return;
-    var list = R.filter(function (r) { return inFolder(r, S.folder); });
-    var i = list.map(function (r) { return r.id; }).indexOf(S.mail);
-    if (ev.key === "j" && list.length) location.hash = "#mail/" + list[Math.min(i + 1, list.length - 1)].id;
-    if (ev.key === "k" && list.length) location.hash = "#mail/" + list[Math.max(i - 1, 0)].id;
-    if (ev.key === "a" && S.mail) { var b = document.querySelector('[data-approve="' + S.mail + '"]'); if (b && !b.disabled) b.click(); }
+    if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (ev.key === "u" && S.pending) { ACT.undo(); return; }
+    if (V.view !== "mail" || (ev.key !== "j" && ev.key !== "k")) return;
+    var ids = queue().map(function (x) { return x.m.id; }), i = ids.indexOf(V.id) + (ev.key === "j" ? 1 : -1);
+    if (ids[i]) location.hash = "#mail/" + ids[i];
   });
-  window.addEventListener("hashchange", function () { parse(); render(); var rd = $(".read"); if (rd) rd.scrollTop = 0; });
-
-  compute();
-  parse();
-  try { if (!location.hash && !localStorage.getItem("mailroom.tour.v2")) S.tour = 0; } catch (e) { }
+  setInterval(function () {
+    if (!S.pending) return;
+    if (K.left() <= 0) { K.flush(); render(); return; }
+    var el = document.querySelector("[data-left]"); if (el) el.textContent = K.left();
+  }, 500);
+  window.addEventListener("hashchange", function () {
+    if (location.hash === "#main") { $("#main").focus(); return; }
+    route(); render(); window.scrollTo(0, 0);
+  });
+  route();
   render();
 })();

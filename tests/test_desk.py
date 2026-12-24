@@ -254,7 +254,7 @@ def test_files_are_judged_by_name_and_type(name, type_, held):
 
 
 def test_the_workflow_quarantines_before_the_model():
-    r = replay(emails=load("wednesday.json")["emails"], recorded=load("wednesday.json")["answers"])
+    r = replay(emails=load("wednesday.json")["emails"], answers=load("wednesday.json")["answers"])
     s = summary(r)
     assert [m for m, _ in s["quarantined"]] == ["W-04", "W-05", "W-10"]
     read = {i for _, i, _ in r.world.calls}
@@ -305,7 +305,7 @@ def test_blocking_a_domain_and_taking_it_back(svc):
 
 
 def test_a_payment_change_is_never_accepted_even_from_a_known_supplier(svc):
-    svc.adapters["claude"].recorded["T-8"] = model("payment_change")
+    svc.adapters["claude"].answers["T-8"] = model("payment_change")
     svc.receive("tom", mail(id="T-8", message_id="<t8>", **{"from": "ar@medline-wholesale.example"}))
     svc.jobs.run_due()
     assert svc._mail("T-8")["route"] == "review"
@@ -422,7 +422,7 @@ def test_a_rule_is_tried_on_past_mail_without_changing_it(svc):
 
 def test_a_rule_goes_from_trial_to_live_and_back(svc):
     rid = svc.save_rule("lena", HOLD)["id"]
-    svc.adapters["claude"].recorded.update({f"T-{n}": model("purchase_order", po_number=f"PO-2026-140{n}", lines=[{"sku": "SAL-EJ-100", "qty": 40, "unit_price": 6.4}]) for n in (2, 3, 4)})
+    svc.adapters["claude"].answers.update({f"T-{n}": model("purchase_order", po_number=f"PO-2026-140{n}", lines=[{"sku": "SAL-EJ-100", "qty": 40, "unit_price": 6.4}]) for n in (2, 3, 4)})
 
     def arrive(n):
         svc.receive("tom", mail(id=f"T-{n}", message_id=f"<r{n}>"))

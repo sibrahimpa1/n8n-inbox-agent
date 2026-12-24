@@ -35,7 +35,7 @@ CLI = ROOT / "harness" / "core_cli.js"
 OUTCOMES = {"handled": "Handled by a person", "accepted": "Accepted as it is", "blocked": "Blocked as phishing or fraud", "not_for_us": "Not for us"}
 SECURITY = ("possible spoofed sender", "asks to change payment details")
 COMPLAINTS = {"damaged": "damaged-goods", "wrong_item": "wrong-item", "delivery_exception": "delivery-problem"}
-# E-24's model call fails until the API is back; this is what Claude returns on the retry.
+# E-24's model call fails until the API is back; this is the sample answer for the retry.
 RETRY_E24 = {"type": "purchase_order", "confidence": 0.95, "summary": "One more order with large gloves and alginate.",
              "reply": "Hi Amira, thank you for PO-2026-1206 (2 lines, EUR 211.50). It's logged and we'll confirm dispatch.",
              "fields": {"po_number": "PO-2026-1206", "ship_to": None, "requested_date": None, "total": 211.50,
@@ -75,15 +75,15 @@ class Sample(Mock):
     """Stands in for the model offline: each sample email has an answer written by hand in data/, not returned by a
     model. An answer with an error stands for an API that is down."""
 
-    def __init__(self, recorded):
+    def __init__(self, answers):
         super().__init__("Language model (sample answers)")
-        self.recorded = recorded
+        self.answers = answers
 
     def call(self, op, **kw):
         super().call(op, **kw)
         if "email" not in kw:  # a library run's step: the sample answer is in the run's payload
             return {"ok": True, "op": op}
-        r = self.recorded.get(kw.get("email"))
+        r = self.answers.get(kw.get("email"))
         if r is None:
             raise Permanent("no sample answer for this email (offline demo)")
         if r.get("error"):

@@ -70,9 +70,9 @@ class Fail(Exception):
 class World:
     """Everything outside n8n, recorded."""
 
-    def __init__(self, failures=None, recorded=None):
+    def __init__(self, failures=None, answers=None):
         w = load("world.json")
-        self.recorded = recorded if recorded is not None else load("model_replies.json")
+        self.answers = answers if answers is not None else load("model_replies.json")
         self.sheets = {"Orders": copy.deepcopy(w["orders_sheet"]), "AP inbox": [], "Review": [], "Errors": [], "Quarantine": [],
                        "Stock": [{"sku": k, "free": v["free"], "promised": 0, "incoming": "; ".join(f"{x['qty']}@{x['eta']}" for x in v["incoming"])} for k, v in w["stock"].items()]}
         self.deals, self.tickets, self.drafts, self.labels, self.sent = [], [], [], [], []
@@ -88,7 +88,7 @@ class World:
 
     def claude(self, item):
         mid = item["message_id"]
-        rec = self.recorded.get(item["id"])
+        rec = self.answers.get(item["id"])
         if rec is None or "error" in rec:
             self.calls.append(("Claude", mid, "HTTP 529"))
             raise Fail(rec["error"] if rec else "no recording")
@@ -235,9 +235,9 @@ class Run:
         return self
 
 
-def replay(failures=None, recorded=None, emails=None, workflow=None, static=None):
+def replay(failures=None, answers=None, emails=None, workflow=None, static=None):
     wf = workflow or json.loads((ROOT / "workflow" / "inbox-agent.json").read_text())
-    world = World(failures, recorded)
+    world = World(failures, answers)
     run = Run(wf, world, static)
     run.go(emails if emails is not None else load("emails.json"))
     return run

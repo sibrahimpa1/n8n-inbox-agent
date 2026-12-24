@@ -83,13 +83,13 @@ def test_model_blip_is_retried():
     rec["E-24"]["fields"]["lines"] = [{"sku": "GLV-NIT-L", "qty": 12, "unit_price": 14.50}, {"sku": "IMP-ALG-500", "qty": 2, "unit_price": 18.75}]
     rec["E-24"]["fields"]["total"] = 211.50
     rec["E-24"]["reply"] = None
-    r = replay({}, recorded=rec)
+    r = replay({}, answers=rec)
     assert summary(r)["routes"]["E-24"] == "orders"
 
 
 def test_model_reply_that_is_not_json_is_an_error():
     rec = load("model_replies.json")
-    r = replay({}, recorded={**rec, "E-01": None})
+    r = replay({}, answers={**rec, "E-01": None})
     assert summary(r)["routes"]["E-01"] == "error"
 
 

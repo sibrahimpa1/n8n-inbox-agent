@@ -10,9 +10,9 @@ def test_browser_pipeline_matches_workflow_replay():
     script = """
 const {runInbox} = require(process.argv[1]);
 const i = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-process.stdout.write(JSON.stringify(runInbox(i.emails, i.recorded, i.world, {failures: i.failures})));
+process.stdout.write(JSON.stringify(runInbox(i.emails, i.answers, i.world, {failures: i.failures})));
 """
-    inp = {"emails": load("emails.json"), "recorded": load("model_replies.json"), "world": load("world.json"),
+    inp = {"emails": load("emails.json"), "answers": load("model_replies.json"), "world": load("world.json"),
            "failures": {f"{k[0]}|{k[1]}": v for k, v in DEFAULT_FAILURES.items()}}
     res = subprocess.run(["node", "-e", script, str(ROOT / "src" / "pipeline.js")], input=json.dumps(inp),
                          capture_output=True, text=True, check=True)
@@ -37,7 +37,7 @@ def test_two_days_decide_the_same_in_the_browser_and_in_the_workflow():
     res = subprocess.run(["node", "-e", script, str(ROOT / "src" / "pipeline.js")], capture_output=True, text=True, check=True,
                          input=json.dumps({"emails": emails, "answers": answers, "world": load("world.json")}))
     js = {r["id"]: r for r in json.loads(res.stdout)}
-    run = replay({}, recorded=answers, emails=emails)
+    run = replay({}, answers=answers, emails=emails)
     py = {d["id"]: d for d in run.outputs["Decide"]}
     assert len(py) > 30
     for mid, p in py.items():

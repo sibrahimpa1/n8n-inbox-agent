@@ -1,0 +1,77 @@
+"""The published page: locked down, and deciding exactly what the service decides."""
+import base64
+import hashlib
+import json
+import re
+import subprocess
+
+import pytest
+
+from harness.replay import ROOT
+from harness.service import demo_wednesday
+
+HTML = (ROOT / "site" / "index.html").read_text()
+SCRIPTS = re.findall(r"<script[^>]*>(.*?)</script>", HTML, re.S)
+STYLES = re.findall(r"<style[^>]*>(.*?)</style>", HTML, re.S)
+
+
+def in_page(js):
+    """Runs everything but the drawing code in node, then the given expression."""
+    code = "\n".join(s for s in SCRIPTS if "function mailPage" not in s and "root.Admin" not in s and "root.Workflows" not in s)
+    run = "const c = {Date}; c.window = c; const v = require('vm'); v.createContext(c); const t = require('fs').readFileSync(0, 'utf8'); process.stdout.write(v.runInContext(t, c))"
+    out = subprocess.run(["node", "-e", run], input=f"{code}\nvar K = window.Desk;\nJSON.stringify({js});", capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    return json.loads(out.stdout)
+
+
+@pytest.fixture(scope="module")
+def svc():
+    return demo_wednesday(apply=False)
+
+
+def test_only_its_own_scripts_and_styles_may_run():
+    policy = re.search(r'Content-Security-Policy" content="([^"]+)"', HTML).group(1)
+    assert "unsafe" not in policy and "default-src 'none'" in policy
+    for block in SCRIPTS + STYLES:
+        assert "'sha256-" + base64.b64encode(hashlib.sha256(block.encode()).digest()).decode() + "'" in policy
+    markup = (ROOT / "web" / "app.js").read_text() + (ROOT / "web" / "admin.js").read_text() + (ROOT / "web" / "workflows.js").read_text()
+    assert not re.search(r"""[ '"]on(click|error|load|input|change)=|style=["']|localStorage|sessionStorage|\bfetch\(""", markup)
+
+
+def test_no_tour_and_no_model_named_as_author_of_sample_text():
+    assert not re.search(r"\btour\b|checklist", "".join((ROOT / "web" / f).read_text() for f in ("app.js", "admin.js", "workflows.js", "desk.js", "index.html")), re.I)
+    for name in ("afternoon.json", "wednesday.json"):
+        about = json.loads((ROOT / "data" / name).read_text())["about"]
+        assert "recorded" not in about.lower() and "claude" not in about.lower(), name
+
+
+def test_the_page_settles_like_the_service(svc):
+    for mid in ("E-02", "W-01", "W-02", "W-03", "W-12", "W-13"):
+        real = svc.settle_preview("tom", mid)
+        page = in_page(f"(p => p && [p.s.text, p.s.after, p.s.approver, p.s.stock, p.includes])(K.settling({json.dumps(mid)}))")
+        s = real["settlement"]
+        assert page == [s["text"], s["after"], s["approver"], s["stock"], real["includes"]], mid
+
+
+def test_the_page_sorts_and_splits_like_the_service(svc):
+    real = svc.shift("tom")
+    page = in_page("(x => ({ids: x.items.map(i => i.id), who: x.plan.who, late: x.plan.late}))(K.shift())")
+    assert page["ids"] == [x["id"] for x in real["items"]]
+    assert page["who"] == real["plan"]["who"] and page["late"] == real["plan"]["late"]
+
+
+@pytest.mark.parametrize("mid", ["W-04", "W-05", "W-10"])
+def test_held_mail_let_in_still_waits_for_a_person(mid):
+    route, status, held_file = in_page(f"(K.S.as = 'tom', K.letIn('{mid}'), [K.S.mail['{mid}'].route, K.S.mail['{mid}'].status, K.email('{mid}').attachments.every(a => a.dropped && !a.text)])")
+    svc = demo_wednesday(apply=False)
+    svc.let_in("tom", mid)
+    svc.jobs.run_due()
+    real = svc.mail_detail("tom", mid)
+    assert (route, held_file) == (real["route"], True)
+    assert status in ("review", "awaiting") and status == real["status"]
+
+
+def test_undo_puts_everything_back():
+    js = """(() => { const snap = () => JSON.stringify([K.S.mail, K.S.orders, K.S.stock]), a = snap();
+      K.settle('W-12', {}, K.settling('W-12').s.text); const b = snap(); K.undo(); return [a !== b, a === snap()]; })()"""
+    assert in_page(js) == [True, True]
