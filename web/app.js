@@ -247,8 +247,8 @@
 
   // ---------- orders ----------
   function ordersPage() {
-    var tabs = [["cases", "By order"], ["Orders", "Orders sheet"], ["HubSpot deals", "Quotes"], ["Helpdesk tickets", "Tickets"], ["AP inbox", "Invoices"], ["Review", "Review sheet"]], open = K.cases().filter(function (c) { return c.open.length; }).length;
-    return head("Orders", n(K.orders().length, "order") + " logged, " + open + " with open mail") + seg(tabs.map(function (t) { return [t[1], t[0] === "cases" ? "#orders" : "#sheets/" + encodeURIComponent(t[0]), V.ordersTab === t[0]]; }), "Orders") + (V.ordersTab === "cases" ? casesView() : sheet(V.ordersTab));
+    var tabs = [["cases", "By order"], ["deliveries", "Deliveries"], ["Orders", "Orders sheet"], ["HubSpot deals", "Quotes"], ["Helpdesk tickets", "Tickets"], ["AP inbox", "Invoices"], ["Review", "Review sheet"]], open = K.cases().filter(function (c) { return c.open.length; }).length;
+    return head("Orders", n(K.orders().length, "order") + " logged, " + open + " with open mail") + seg(tabs.map(function (t) { return [t[1], t[0] === "cases" ? "#orders" : t[0] === "deliveries" ? "#deliveries" : "#sheets/" + encodeURIComponent(t[0]), V.ordersTab === t[0]]; }), "Orders") + (V.ordersTab === "cases" ? casesView() : V.ordersTab === "deliveries" ? deliveriesView() : sheet(V.ordersTab));
   }
   var STATE = { New: "accent", Picking: "warn", Shipped: "good", Delivered: "good", Cancelled: "bad" };
   function state(s) { return { html: badge(s, STATE[s]), text: s }; }
@@ -282,11 +282,31 @@
     return '<div class="split' + (V.po ? " reading" : "") + '"><section class="olist card flush" aria-label="Orders"><div class="card-head"><label class="search"><span class="sr">Find an order</span>' + ico("search") + '<input class="field" id="q" data-k="q" type="search" placeholder="Find a PO or customer" value="' + esc(V.q) + '"></label></div>' + (list.length ? "<ul>" + list.map(function (c) {
       return '<li><a class="row" href="#orders/' + encodeURIComponent(c.id) + '" data-k="case-' + esc(c.id) + '"' + (cur === c ? ' aria-current="true"' : "") + '><span class="tile">' + ico(c.po ? "package" : "mail") + '</span><span class="txt"><span class="l1"><b>' + esc(caseName(c)) + "</b>" + (c.order ? badge(c.order.status, STATE[c.order.status]) : badge(c.po ? "Not logged" : "No order yet")) + '</span><span class="l2">' + esc(c.customer || "Unknown customer") + '</span><span class="l3"><small>' + n(c.mails.length + c.strangers.length, "email") + "</small>" + (c.open.length ? "<small class=\"strong\">" + c.open.length + " open</small>" : "") + "</span></span></a></li>"; }).join("") + "</ul>" : empty("No match", "", "search")) + '</section><div class="stack">' + (cur ? caseView(cur) : '<section class="card">' + empty("No such order", '<a href="#orders">Back to orders</a>', "package") + "</section>") + "</div></div>";
   }
+  // ---------- deliveries: what waits for each, and what happens when one moves ----------
+  function plus(iso, days) { return new Date(Date.parse(iso) + days * 864e5).toISOString().slice(0, 10); }
+  function deliveriesView() {
+    var all = K.deliveries(), cur = all.filter(function (d) { return d.id === V.arg; })[0] || (V.arg ? null : all.filter(function (d) { return d.promised; })[0] || all[0]);
+    return '<div class="split' + (V.arg ? " reading" : "") + '"><section class="olist card flush" aria-label="Deliveries"><div class="card-head">' + chip("truck", "On the way") + '<div class="end muted">' + all.length + "</div></div>" + (all.length ? "<ul>" + all.map(function (d) {
+      return '<li><a class="row" href="#deliveries/' + encodeURIComponent(d.id) + '" data-k="del-' + esc(d.id) + '"' + (cur && cur.id === d.id ? ' aria-current="true"' : "") + '><span class="tile">' + ico("truck") + '</span><span class="txt"><span class="l1"><b>' + esc(d.name) + "</b>" + badge(C.day(d.eta)) + '</span><span class="l2">' + C.units(d.qty) + '</span><span class="l3"><small>' + (d.promised ? d.promised + " promised" : "None promised") + "</small>" + (d.undecided.length ? '<small class="strong">' + d.undecided.length + " to decide</small>" : "") + "</span></span></a></li>"; }).join("") + "</ul>" : empty("Nothing on the way", "", "truck")) + '</section><div class="stack">' + (cur ? deliveryView(cur) : '<section class="card">' + empty("No such delivery", '<a href="#deliveries">Back to deliveries</a>', "truck") + "</section>") + "</div></div>";
+  }
+  function deliveryView(d) {
+    var to = V.eta && V.eta.id === d.id ? V.eta.to : d.eta, m = to !== d.eta ? K.moving(d.sku, d.eta, to) : null, ok = m && !m.error, told = ok ? m.changes.filter(function (c) { return c.to; }).length : 0;
+    var quick = [[2, "2 days later"], [7, "1 week later"], [14, "2 weeks later"]].map(function (q) { var day = plus(d.eta, q[0]); return '<button type="button" class="btn sm' + (day === to ? " on" : "") + '" data-act="eta" data-id="' + esc(d.id) + '" data-to="' + day + '" aria-pressed="' + (day === to) + '" data-k="eta-' + q[0] + '">' + q[1] + "</button>"; }).join("");
+    var out = '<section class="card case"><div class="caseh"><a class="back btn sm" href="#deliveries" aria-label="Back to deliveries">' + ico("arrow-left") + '</a><div class="grow"><h2>' + esc(d.name) + "</h2><p>" + C.units(d.qty) + " on " + C.day(d.eta) + '</p></div></div><div class="cover"><div class="fillbar" role="img" aria-label="' + d.promised + " of " + C.units(d.qty) + ' promised to orders"><i data-w="' + (d.qty ? Math.min(1, d.promised / d.qty) : 0) + '"></i></div><p><span><i class="dot"></i>' + d.promised + ' promised</span><span class="muted">' + Math.max(0, d.qty - d.promised) + ' free</span></p></div><div class="when"><label><b>Arrives on</b><input class="field" type="date" id="eta" data-k="eta" data-eta="' + esc(d.id) + '" value="' + esc(to) + '"></label><div class="quick">' + quick + "</div></div>" + (m && m.error ? '<p class="note bad" role="alert">' + ico("triangle-alert") + "<span>" + esc(up(m.error)) + ".</span></p>" : "") + "</section>";
+    var rows = ok ? m.changes : d.waiting.map(function (w) { return { po: w.po, customer: w.customer, qty: w.qty, was: d.eta, requested: w.requested }; });
+    var kept = ok ? d.waiting.filter(function (w) { return !m.changes.some(function (c) { return c.po === w.po; }); }) : [];
+    out += card("package", ok ? "Who has to know" : "Orders that wait for it", rows.length || kept.length ? '<ul class="affected">' + rows.map(function (c) {
+      return '<li><div class="ah"><a href="#orders/' + encodeURIComponent(c.po) + '"><b>' + esc(c.po) + "</b></a><small>" + esc(c.customer) + ", " + C.units(c.qty) + '</small></div><p class="hop"><span class="badge">' + C.day(c.was) + "</span>" + (c.now ? ico("arrow-right") + badge(C.day(c.now), c.now > c.was ? "warn" : "good") : "") + (c.now && c.requested ? badge(c.missed ? "Wanted by " + C.day(c.requested) : "Still in time", c.missed ? "bad" : "good") : "") + "</p>" + (c.now ? c.text ? '<div class="well reply"><small>To ' + esc(c.to) + "</small><p>" + esc(c.text) + "</p></div>" : '<p class="note">' + ico("phone") + "<span>No email on this order. Call them.</span></p>" : "") + "</li>"; }).join("") +
+      kept.map(function (w) { return '<li><div class="ah"><a href="#orders/' + encodeURIComponent(w.po) + '"><b>' + esc(w.po) + "</b></a><small>" + esc(w.customer) + ", " + C.units(w.qty) + '</small></div><p class="hop">' + badge("Same day, from another delivery", "good") + "</p></li>"; }).join("") + "</ul>" : empty(ok ? "Nobody has to know" : "No order waits for it", "", "check"), rows.length ? '<span class="muted">' + rows.length + "</span>" : "");
+    if (d.undecided.length) out += card("scale", "Still to decide", '<ul class="affected">' + d.undecided.map(function (id) { return '<li class="slim"><a href="#mail/' + id + '"><b>' + esc(S.mail[id].subject) + '</b></a><small class="grow">' + when(S.mail[id].received) + "</small>" + needBadge(S.mail[id]) + "</li>"; }).join("") + "</ul>", '<span class="muted">' + d.undecided.length + "</span>");
+    if (ok) out += '<div class="movebar card">' + '<div class="grow"><b>' + C.day(d.eta) + " to " + C.day(to) + "</b><small>" + n(m.changes.length, "order") + ", " + n(told, "reply", "replies") + "</small></div>" + btn("Cancel", "eta", { id: d.id }) + btn(told ? "Move it and send " + n(told, "reply", "replies") : "Move it", "move", { main: 1, id: d.id, icon: told ? "send" : "check" }) + "</div>";
+    return out;
+  }
   var STEPS = [["New", "package"], ["Picking", "store"], ["Shipped", "truck"], ["Delivered", "check"]];
   function caseView(c) {
     var ev = c.mails.concat(c.strangers).map(function (id) { var m = S.mail[id]; return { at: Date.parse(m.received), m: m, apart: c.strangers.indexOf(id) >= 0 }; });
     if (c.order && c.order.shipped) ev.push({ at: Date.parse(c.order.shipped + "T16:00:00Z"), i: "truck", t: "Shipped with " + c.order.carrier, d: "Tracking " + c.order.tracking });
-    S.log.concat(D.day.audit).forEach(function (a) { if (a.target === "order:" + c.po && a.action === "order.settled") ev.push({ at: a.at * 1000, i: "check", t: "Settled by " + K.person(a.actor), d: a.local ? a.detail : eur(a.detail.before) + " to " + eur(a.detail.after) }); });
+    S.log.concat(D.day.audit).forEach(function (a) { if (a.target === "order:" + c.po && a.action === "order.moved") ev.push({ at: a.at * 1000, i: "truck", t: "Delivery day moved by " + K.person(a.actor), d: a.detail }); if (a.target === "order:" + c.po && a.action === "order.settled") ev.push({ at: a.at * 1000, i: "check", t: "Settled by " + K.person(a.actor), d: a.local ? a.detail : eur(a.detail.before) + " to " + eur(a.detail.after) }); });
     ev.sort(function (a, b) { return a.at - b.at; });
     var o = c.order, lines = o ? C.parseItems(o.items) : [], late = o ? C.parseLater(o.later) : [], next = c.open.filter(function (i) { return c.strangers.indexOf(i) < 0; }).pop(), at = o ? STEPS.map(function (s) { return s[0]; }).indexOf(o.status) : -1;
     var facts = o ? [["map-pin", "Deliver to", o.ship_to], ["calendar-days", "Wanted by", o.requested && C.day(o.requested)], ["truck", "Tracking", o.tracking]].filter(function (f) { return f[2]; }) : [];
@@ -409,8 +429,9 @@
         acc.split(",").forEach(function (id) { var m = own(S.mail, id) && S.mail[id]; if (m && m.status === "review" && !risky(m)) K.resolve(id, "accepted", "Accepted"); });
         V.view = "rules"; V.rule = null;
       },
-      orders: function () { V.view = "orders"; V.ordersTab = "cases"; V.po = arg; },
-      sheets: function () { V.view = "orders"; V.ordersTab = arg || "Orders"; },
+      orders: function () { V.view = "orders"; V.ordersTab = "cases"; V.po = arg; V.arg = null; },
+      sheets: function () { V.view = "orders"; V.ordersTab = arg || "Orders"; V.arg = null; },
+      deliveries: function () { V.view = "orders"; V.ordersTab = "deliveries"; V.arg = arg; V.eta = null; },
       shift: function () { V.view = "shift"; }, rules: function () { V.view = "rules"; V.rule = null; },
       workflow: function () { V.view = "workflows"; V.arg = ["inbox", null]; }, node: function () { V.view = "workflows"; V.arg = ["inbox", arg]; }, library: function () { V.view = "workflows"; V.arg = ["library", arg]; },
       admin: function () { admin(arg || "settings"); }, settings: function () { admin("settings"); }, errors: function () { admin("errors"); }, evals: function () { admin("checks"); }, ops: function () { admin("alerts"); },
@@ -421,7 +442,7 @@
 
   // ---------- drawing ----------
   var kit = { esc: esc, n: n, up: up, table: table, card: card, chip: chip, kpi: kpi, seg: seg, head: head, badge: badge, avatar: avatar, ico: ico, btn: btn, empty: empty, when: when, places: PLACES, paths: paths, render: function () { render(); } };
-  function undoBar() { return S.pending ? '<div class="toast" role="region" aria-label="Undo"><span>' + esc(S.pending.label) + (S.pending.sends.length ? " in <b data-left>" + K.left() + "</b> s" : "") + '</span><button type="button" class="btn" data-act="undo" data-k="undo">' + ico("undo-2") + "Undo</button></div>" : ""; }
+  function undoBar() { return S.pending ? '<div class="toast" role="region" aria-label="Undo"><span>' + esc(S.pending.label) + (S.pending.sends.length || S.pending.letters.length ? " in <b data-left>" + K.left() + "</b> s" : "") + '</span><button type="button" class="btn" data-act="undo" data-k="undo">' + ico("undo-2") + "Undo</button></div>" : ""; }
   function key() { return V.view + V.id + V.po + V.arg; }
   function render() {
     var a = document.activeElement, k = a && a.dataset && a.dataset.k, sel = k && a.type !== "number" && a.selectionStart != null ? [a.selectionStart, a.selectionEnd] : null;
@@ -450,7 +471,7 @@
   function save(state) { var c = K.clean(V.rule); c.id = V.rule.id; c.n = V.rule.n; K.saveRule(c, state); V.rule = null; render(); }
 
   var ACT = {
-    undo: function () { var id = S.pending.sends[0] || S.pending.id; K.undo(); if (id && V.view === "mail") { V.id = id; V.pane = true; history.replaceState(null, "", "#mail/" + id); } say("Taken back"); render(); },
+    undo: function () { var id = S.pending.sends[0] || S.pending.id; K.undo(); if (V.ordersTab === "deliveries" && V.view === "orders") { V.arg = V.eta = null; history.replaceState(null, "", "#deliveries"); } if (id && V.view === "mail") { V.id = id; V.pane = true; history.replaceState(null, "", "#mail/" + id); } say("Taken back"); render(); },
     take: function (id) { K.take(id); render(); }, drop: function (id) { K.drop(id); render(); },
     "to-lead": function (id) { K.hand(id, "tom"); say("Handed to " + K.person("tom")); render(); },
     settle: function (id) { K.settle(id, V.choice[id], typed(S.mail[id], facts(S.mail[id])).trim()); delete V.text[id]; next(); },
@@ -463,6 +484,8 @@
     bulk: function () { V.bulk = true; render(); }, "bulk-no": function () { V.bulk = false; render(); },
     "bulk-go": function () { K.approve(K.bulk().ok.map(function (m) { return m.id; }), {}); V.bulk = false; next(); },
     deal: function () { K.deal(); render(); },
+    eta: function (id, kit, t) { V.eta = t.dataset.to ? { id: id, to: t.dataset.to } : null; render(); },
+    move: function (id) { var p = id.split("@"), to = V.eta && V.eta.to; if (!to || !K.moveDelivery(p[0], p[1], to)) return; V.eta = null; V.arg = p[0] + "@" + to; history.replaceState(null, "", "#deliveries/" + encodeURIComponent(V.arg)); render(); window.scrollTo(0, 0); },
     "rule-new": function () { edit({ name: "", when: {}, then: {} }); }, "rule-edit": function (id) { edit(JSON.parse(JSON.stringify(S.rules.filter(function (r) { return r.id === id; })[0]))); },
     "rule-no": function () { V.rule = null; render(); }, "rule-drop": function () { K.dropRule(V.rule.id); V.rule = null; render(); },
     "rule-live": function () { save("live"); }, "rule-trial": function () { save("trial"); }, "rule-off": function () { save("off"); },
@@ -473,11 +496,12 @@
     var t = ev.target.closest("[data-act]");
     if (!t || t.disabled) return;
     var f = ACT[t.dataset.act] || window.Admin.act[t.dataset.act] || window.Workflows.act[t.dataset.act];
-    if (f) { ev.preventDefault(); f(t.dataset.id, kit); }
+    if (f) { ev.preventDefault(); f(t.dataset.id, kit, t); }
   });
   document.addEventListener("change", function (ev) {
     var t = ev.target, d = t.dataset || {};
     if (t.id === "as") { S.as = t.value; render(); return; }
+    if (d.eta) { V.eta = t.value ? { id: d.eta, to: t.value } : null; render(); return; }
     if (t.id === "how") { V.how = t.value; return; }
     if (d.hand && t.value) { K.hand(d.hand, t.value); render(); return; }
     if (d.close && t.value) { K.resolve(d.close, t.value, "Closed"); next(); return; }

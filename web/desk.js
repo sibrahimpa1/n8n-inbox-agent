@@ -81,13 +81,14 @@
   function flush() {
     if (!S.pending) return;
     S.pending.sends.forEach(function (id) { var m = S.mail[id]; if (m.draft && m.draft.state === "approved") { m.draft.state = "sent"; m.status = "sent"; note("draft.sent", "mail:" + id); } });
+    S.pending.letters.forEach(function (po) { note("notice.sent", "order:" + po); });
     S.pending = null;
   }
-  function act(label, fn, sends) {
+  function act(label, fn, sends, letters) {
     flush();
     var was = copy({ mail: S.mail, orders: S.orders, stock: S.stock, customers: S.customers, blocked: S.blocked, rules: S.rules, suggestion: S.suggestion }), files = copy(emails);
     fn();
-    S.pending = { label: label, sends: sends || [], until: Date.now() + UNDO * 1000, was: was, emails: files };
+    S.pending = { label: label, sends: sends || [], letters: letters || [], until: Date.now() + UNDO * 1000, was: was, emails: files };
   }
   function undo() {
     if (!S.pending) return;
@@ -112,7 +113,32 @@
     if (m.draft) m.draft.original = m.draft.text;
     P.remember({ orders: { push: function (r) { S.orders[r.po] = r; } }, stock: S.stock, requests: [], waiting: [] }, C.normalize(emails[id]), d);
   }
+  function writers() {
+    var by = {}, out = {};
+    mails().forEach(function (m) { by[m.message_id] = m.from; });
+    orders().forEach(function (o) { if (own(by, o.source)) out[o.po] = by[o.source]; });
+    return out;
+  }
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function undecided(sku, eta) { return mails().filter(function (m) { return m.status === "review" && m.plan && m.plan.lines.some(function (l) { return l.sku === sku && l.eta === eta; }); }).map(function (m) { return m.id; }); }
+  function moving(sku, from, to) { return root.InboxDeliveries.move({ sku: sku, from: from, to: to }, S.stock, orders(), W0, new Date(now()).toISOString().slice(0, 10), writers()); }
   var api = {
+    deliveries: function () { return root.InboxDeliveries.list(S.stock, orders(), W0).map(function (d) { d.undecided = undecided(d.sku, d.eta); return d; }); },
+    moving: moving,
+    moveDelivery: function (sku, from, to) {
+      var m = moving(sku, from, to);
+      if (m.missing || m.error) return false;
+      var waiting = undecided(sku, from), told = m.changes.filter(function (c) { return c.to; }).map(function (c) { return c.po; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+      act(told.length ? (told.length === 1 ? "1 reply leaves" : told.length + " replies leave") : "Delivery moved", function () {
+        S.stock[sku].incoming = m.incoming;
+        Object.keys(m.later).forEach(function (po) { S.orders[po].later = m.later[po]; });
+        // Emails still waiting for a decision are worked out against the new day.
+        waiting.forEach(function (id) { var d = decide(id).d; if (d.plan) { S.mail[id].plan = d.plan; S.mail[id].issues = d.issues; } });
+        m.changes.forEach(function (c) { note("order.moved", "order:" + c.po, c.qty + " x " + c.name + ", " + C.day(c.was) + " to " + C.day(c.now)); });
+        note("delivery.moved", "stock:" + sku, from + " to " + to);
+      }, [], told);
+      return true;
+    },
     S: S, OPEN: OPEN, now: now, mails: mails, isOpen: isOpen, person: person, isLead: isLead, holder: holder, orders: orders, world: world, settling: settling, openMail: openMail,
     shift: shift, cases: cases, undo: undo, flush: flush, left: left, act: act, note: note, email: function (id) { return emails[id]; },
 

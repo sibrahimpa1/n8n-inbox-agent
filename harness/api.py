@@ -12,6 +12,8 @@ Every caller has a token-bucket rate limit. Start it with RUNS_SERVICE=1 uvicorn
     POST /api/inbox/{mail}/approve|discard|undo|resolve|ask|claim|unclaim|hand-over|let-in
     POST /api/inbox/{mail}/settle/preview, /api/inbox/{mail}/settle   an order against stock and price
     GET  /api/cases, /api/cases/{id}     every email, decision and parcel of one PO
+    GET  /api/deliveries; POST /api/deliveries/{sku}/{day}/move/preview, .../move   every order that waits for it
+    POST /api/deliveries/moves/{move}/undo
     GET  /api/shift; POST /api/shift/deal|away; GET /api/shift/without/{user}
     GET  /api/rules; POST /api/rules, /api/rules/test; PUT /api/rules/{id}; POST /api/rules/{id}/off|trial|live|removed
     POST /api/domains/{domain}/block|unblock
@@ -280,6 +282,24 @@ def make_app(svc=None):
     @app.get("/api/cases/{cid}")
     def case(cid: str, who: str = Depends(identity)):
         return guard(svc.case, who, cid)
+
+    @app.get("/api/deliveries")
+    def deliveries(who: str = Depends(identity)):
+        return guard(svc.deliveries, who)
+
+    @app.post("/api/deliveries/moves/{move}/undo")
+    def undo_move(move: str, who: str = Depends(identity)):
+        return guard(svc.undo_move, who, move)
+
+    @app.post("/api/deliveries/{sku}/{day}/move/preview")
+    def move_preview(sku: str, day: str, to: str = Body(..., embed=True), who: str = Depends(identity)):
+        return guard(svc.move_preview, who, sku, day, to)
+
+    @app.post("/api/deliveries/{sku}/{day}/move")
+    def move_delivery(sku: str, day: str, to: str = Body(...), token: str = Body(...), who: str = Depends(identity)):
+        r = guard(svc.move_delivery, who, sku, day, to, token)
+        svc.jobs.run_due()
+        return r
 
     @app.get("/api/shift")
     def shift(who: str = Depends(identity)):

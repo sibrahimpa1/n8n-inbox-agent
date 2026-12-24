@@ -10,11 +10,14 @@ An n8n agent for a shared inbox such as orders@, with the desk where people fini
 
 - **Reads and routes.** Orders and their PDFs, order changes, quotes, complaints, tracking questions and supplier invoices go to Google Sheets, HubSpot, the helpdesk or accounts. Resent orders stay one row.
 - **Settles order changes.** A change is worked out against the logged order, the price list and the free stock: what can ship now, what follows and when, the new total, and who has to approve it. The reply is written from the choice you make. Two emails about the same change get one answer.
+- **Follows a late delivery.** Give a delivery from your supplier a new day and see every order that waits for it, who gets it after the day they asked for, and the reply each customer will get. One click moves the stock and the orders and queues the replies, with an undo until they leave. Orders that another delivery covers stay as they are.
 - **Holds doubtful mail.** Failed sender checks, lookalike domains and files that can run code are held before the model sees them. Only the lead lets them in, and the files stay out. A let-in email can be answered, but it changes no order until somebody has spoken to the sender by phone or in person, and it is never merged with the customer's own request. A new address or bank account from it also needs the lead.
 - **Shares out the shift.** One person has an email at a time. Mail is sorted by when the answer is due in opening hours, split between the people working, and the desk shows what will be late if someone leaves.
 - **Learns by asking.** The team writes routing rules, tries them on past mail and runs them on trial first. After two accepted orders from an unknown practice, it suggests adding the customer and shows what would change.
 
 ![An order with everything that happened to it, and the forged email kept apart](docs/screenshots/orders.png)
+
+![A delivery moved by a week: the order that waits for it and the reply to the customer](docs/screenshots/deliveries.png)
 
 | | |
 |---|---|
@@ -53,7 +56,7 @@ Gmail → orders and stock → clean up → screen the sender and files ─┬�
                                                                    └─ model reads → code decides → sheet, CRM or helpdesk → draft
 ```
 
-- **The model never decides.** It returns a type, fields and a draft. A draft with a number, a date, a discount or a promise that isn't in the order data is replaced by a template.
+- **The model never decides.** It returns a type, fields and a draft. A draft with a number, a date, a discount, a refund, a link or a promise that isn't in the order data is replaced by a template.
 - **Drafts, not sends.** The n8n workflow has no send node. In the service an approved reply waits out an undo window first.
 - **Settling is all or nothing.** The order, the stock, the emails it answers and the reply change in one transaction, and only if nothing moved since the preview.
 - **Failures stay visible.** Outside calls retry, then land in an error queue. Jobs are leased, so a crashed worker's job is picked up again and a finished send isn't repeated.
@@ -66,6 +69,7 @@ Gmail → orders and stock → clean up → screen the sender and files ─┬�
 - Text from PDF attachments needs an extraction step in front of Normalize in n8n.
 - Settling, the shift, rules and releasing held mail live in the service. n8n alone routes, drafts and holds.
 - The shift split is a good one, not a proven best.
+- Delivery days are moved by a person. Reading them from a supplier's email, or from a purchasing system, is not built.
 - Sender checks compare the last two parts of a domain, so `.co.uk` and similar need a public suffix list.
 
 MIT licence. All data is synthetic.

@@ -4,6 +4,7 @@ const fs = require("fs");
 const C = require("../src/core.js");
 const Cases = require("../src/cases.js");
 const Shift = require("../src/shift.js");
+const Deliveries = require("../src/deliveries.js");
 const req = JSON.parse(fs.readFileSync(0, "utf8"));
 
 function decide() {
@@ -21,6 +22,9 @@ const ops = {
   check: () => ({ reason: C.checkReply(req.text, req.facts || []) }),
   cases: () => ({ cases: Cases.buildCases(req.mails, req.orders, req.world) }),
   shift: () => { const items = Shift.items(req.mails, req.world, req.now); return { items: items, people: req.people, plan: Shift.plan(items, req.people, req.world, req.now) }; },
+  deliveries: () => ({ deliveries: Deliveries.list(req.stock, req.orders, req.world) }),
+  // "error" is kept for a crash; a move that can't be made says so in "bad"
+  move_delivery: () => { const m = Deliveries.move(req.move, req.stock, req.orders, req.world, req.today, req.writers); return m.error ? { bad: m.error } : m; },
   rule_errors: () => ({ errors: C.ruleErrors(req.rule, req.world) }),
   rule_test: () => C.testRule(req.rule, req.kept),
 };

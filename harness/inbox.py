@@ -304,6 +304,8 @@ class InboxDesk:
                 m = {"text": e["text"]}
             self._save_mail(e, m, {"route": "error", "issues": [error], "flags": [], "draft": None})
             self.emit("error.parked", {"mail": mid, "job": job["id"], "error": error}, f"{mid}:{job['id']}")
+        if job["kind"] == "notice.send":
+            self._notice_dead(job)
         if job["kind"] == "draft.send":  # an approved reply that never left must not look sent, or stay "approved" in silence
             with self.s.tx():
                 r = self.s.get("mail", job["payload"]["mail"])

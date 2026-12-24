@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-PskbXd1U3KH7j1XFA7jdq5rtI9l1jF6KFQWi8kDE7jo=' 'sha256-ZdBqmFHuw0f9KvV26YvrEBhg1LD2GW7X+LWVdUuJjDU=' 'sha256-KoqRsYTYm0RB6rmViUv62b+imNdVRM4hl8bTCdyMEak=' 'sha256-m8+uKbczL6g1sQPHT3EqKOEO4sqhwqs7PwcRrcJCWrc=' 'sha256-Ll+sGvyJGMXrl1Thjh1Wb8LvQ7Jk5GeeVI15zRychXk=' 'sha256-w+1pbtV7QUu1l8BL2JM5XyAP9sSbBvoPFIOL0DwFYac=' 'sha256-BovAPCjmkWAZFvVoBJu2ecVdjWsAvAA3g8qMSR3Hr9Q=' 'sha256-llLpOP4IIBNxhPRjWiX7ziCCdZ9WK+eu9JpsbFP3l0w=' 'sha256-+1MGIx8BSUWirUx1/3w6O5qSP16KOv3nbv37ZtZDIWM=' 'sha256-g1rt/zvIHLTxG2xpdd9lG2q8vBTSmAY3OdlHlx/gbKM='; style-src 'sha256-kVVvcd3bXu72JknwSNmwKcxXdOysOq1Y3F/sZchvUR4='; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-PskbXd1U3KH7j1XFA7jdq5rtI9l1jF6KFQWi8kDE7jo=' 'sha256-u+b2GZy+Q274rQHrx84RDoOWraXiVb3tke/DN2+SgOQ=' 'sha256-KoqRsYTYm0RB6rmViUv62b+imNdVRM4hl8bTCdyMEak=' 'sha256-m8+uKbczL6g1sQPHT3EqKOEO4sqhwqs7PwcRrcJCWrc=' 'sha256-Ll+sGvyJGMXrl1Thjh1Wb8LvQ7Jk5GeeVI15zRychXk=' 'sha256-dgggbX98HfcaO8bczbe7ovMS4UkVkPNA1GxTlszYLV0=' 'sha256-zdnqtPZQ/xPuLJf9bZVBua3Y/IdJ0gSa1Sp9KtKOD7M=' 'sha256-BovAPCjmkWAZFvVoBJu2ecVdjWsAvAA3g8qMSR3Hr9Q=' 'sha256-llLpOP4IIBNxhPRjWiX7ziCCdZ9WK+eu9JpsbFP3l0w=' 'sha256-+1MGIx8BSUWirUx1/3w6O5qSP16KOv3nbv37ZtZDIWM=' 'sha256-W42xETRmz+WbdI2w0YS+jHIQA05yAoZb7SP459NK/Cw='; style-src 'sha256-Fwl2+2qgZfapanw3qa4aUsjlsjBKOSGSp4R537Na1b8='; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mailroom</title>
 <meta name="description" content="A shared inbox for an orders team: an n8n workflow sorts the mail, code checks every order against stock, prices and the sender, and a person decides. Demo with sample data.">
@@ -120,6 +120,10 @@ pre{font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;ove
 .split{display:grid;grid-template-columns:330px minmax(0,1fr);gap:20px;align-items:start}.olist{position:sticky;top:20px;max-height:calc(100vh - 40px);display:flex;flex-direction:column}.olist ul{overflow:auto;padding:6px}
 .caseh{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.caseh h2{font-size:22px;letter-spacing:-.03em;overflow-wrap:anywhere}.caseh .grow{flex:1 1 170px}.caseh p{color:var(--muted)}.case{display:grid;gap:22px;justify-items:start}.case>*:not(.badge){width:100%}
 .track{display:grid;grid-template-columns:repeat(4,1fr)}.track li{display:grid;justify-items:center;gap:8px;font-size:13px;color:var(--muted);position:relative}.track .ico{width:40px;height:40px;border-radius:99px;display:grid;place-items:center;background:#f1ebe9;color:#756c78;z-index:1}.track li+li::before{content:"";position:absolute;top:18px;right:50%;width:100%;height:4px;background:#f1ebe9}.track .done .ico{background:var(--brand);color:#fff}.track li.done+li.done::before{background:var(--a2)}.track .done{color:var(--ink);font-weight:550}.track [aria-current] .ico{box-shadow:0 0 0 5px var(--soft)}
+.cover{display:grid;gap:8px;margin-top:4px}.fillbar{height:12px;border-radius:99px;background:#f1ebe9;overflow:hidden}.fillbar i{display:block;height:100%;width:calc(var(--w)*100%);min-width:0;border-radius:99px;background:var(--brand)}.cover p{display:flex;justify-content:space-between;font-size:13px}.cover p span{display:inline-flex;gap:8px;align-items:center}.cover .dot{background:var(--a2)}
+.when{display:flex;gap:12px 16px;align-items:end;flex-wrap:wrap}.when label{display:grid;gap:6px;font-size:13px}.when .field{width:172px;font-size:14px}.quick{display:flex;gap:8px;flex-wrap:wrap}.quick .btn.on{background:var(--soft);border-color:var(--a1);color:var(--a-ink)}
+.affected{padding:6px 22px}.affected li{display:grid;gap:10px;padding:16px 0}.affected li+li{border-top:1px solid var(--line)}.affected li.slim{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.ah small{display:block}.hop{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.hop svg.i{width:16px;height:16px;color:var(--muted)}.reply p{margin-top:4px;white-space:pre-line}
+.movebar{position:sticky;bottom:16px;z-index:5;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:14px 18px;box-shadow:0 20px 40px -18px rgb(40 20 20/.35)}.movebar small{display:block}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.facts .well{display:flex;gap:12px;align-items:center;color:var(--muted)}.facts span{min-width:0}.facts small,.facts b{display:block}.facts b{color:var(--ink);overflow-wrap:anywhere}
 .line{padding:20px 22px 6px}.line li{display:flex;gap:14px;padding-bottom:20px;position:relative}.line li:not(:last-child)::before{content:"";position:absolute;left:16px;top:36px;bottom:2px;width:2px;background:#f1ebe9}.line .ico{width:34px;height:34px;border-radius:99px;display:grid;place-items:center;background:var(--soft);color:var(--a-ink);flex:none}.line .ico.bad{background:var(--bad-soft);color:var(--bad)}.line svg.i{width:16px;height:16px}.line div{flex:1;min-width:0}.line p{color:var(--muted);font-size:13px;overflow-wrap:anywhere;margin-bottom:6px}.line time{font-size:12px;color:var(--muted);white-space:nowrap}.line .badge svg.i{width:12px;height:12px}td .badge{white-space:nowrap}
 
@@ -172,6 +176,7 @@ pre{font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;ove
 th:first-child,td:first-child{padding-left:16px}td:first-child{min-width:170px}.lines td:first-child,.lines th:first-child{padding-left:0;min-width:110px}.list>div{padding:12px 16px}.form,.kv,.feed{padding-inline:16px}.feed li{flex-direction:column;gap:6px}
 .toast{bottom:94px;width:calc(100vw - 32px);justify-content:space-between}#say{bottom:160px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+@media(max-width:760px){.movebar{bottom:92px}.movebar .grow{flex:1 1 100%}.movebar .btn{flex:0 0 auto}.movebar .btn.primary{flex:1;white-space:nowrap}.when .field{width:100%}.when label{width:100%}.affected{padding:4px 16px}}
 </style>
 </head>
 <body>
@@ -807,7 +812,7 @@ function template(out, msg, f, world) {
   return g + " thanks for your email.";
 }
 
-const api = { shownName, realDate, greeting, NOT_CONFIRMED, CHANNELS, closeError, trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
+const api = { units, shownName, realDate, greeting, NOT_CONFIRMED, CHANNELS, closeError, trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (typeof window !== "undefined") window.InboxCore = api;
 </script>
@@ -1078,6 +1083,75 @@ if (typeof window !== "undefined") window.InboxCore = api;
   else root.InboxShift = api;
 })(this);
 </script>
+<script>// A delivery to us moves to another day: which orders wait for it, what they get when, and what each customer is told.
+// Pure, so the preview and the change that is written are the same calculation, in the service and on the page.
+(function (root) {
+  "use strict";
+  var C = typeof module !== "undefined" && module.exports ? require("./core.js") : root.InboxCore;
+  var CLOSED = { Shipped: 1, Delivered: 1, Cancelled: 1 };
+
+  function name(world, sku) { return Object.prototype.hasOwnProperty.call(world.products, sku) ? world.products[sku].name : sku; }
+  function byDay(a, b) { return a.eta < b.eta ? -1 : a.eta > b.eta ? 1 : 0; }
+  function waits(orders, sku) {
+    var out = [];
+    orders.forEach(function (o) { if (!CLOSED[o.status]) C.parseLater(o.later).forEach(function (l) { if (l.sku === sku) out.push({ o: o, qty: l.qty, eta: l.eta }); }); });
+    return out;
+  }
+  // Every delivery on its way, with the orders that wait for it.
+  function list(stock, orders, world) {
+    var out = [];
+    Object.keys(stock).forEach(function (sku) {
+      (stock[sku].incoming || []).forEach(function (x) {
+        var w = waits(orders, sku).filter(function (l) { return l.eta === x.eta; });
+        var same = out.filter(function (d) { return d.sku === sku && d.eta === x.eta; })[0];
+        if (same) { same.qty += x.qty; return; }
+        out.push({ id: sku + "@" + x.eta, sku: sku, name: name(world, sku), qty: x.qty, eta: x.eta, promised: w.reduce(function (t, l) { return t + l.qty; }, 0),
+          waiting: w.map(function (l) { return { po: l.o.po, customer: l.o.customer, qty: l.qty, requested: l.o.requested || "" }; }) });
+      });
+    });
+    return out.sort(function (a, b) { return byDay(a, b) || (a.id < b.id ? -1 : 1); });
+  }
+
+  function text(c, from) {
+    var one = c.qty === 1, late = c.now > c.was;
+    return C.greeting({ from: from || "" }) + " the " + c.qty + " x " + c.name + " still to come for " + c.po + (late ? " will take longer than we told you" : " will be here sooner than we told you") + ". We now expect " + (one ? "it" : "them") + " on " + C.day(c.now) + " instead of " + C.day(c.was) + "." +
+      (late ? " We're sorry about the wait. If that is too late, reply to this email and we'll change or cancel " + (one ? "it" : "them") + "." : "");
+  }
+
+  // req: { sku, from, to }. writers: { po: the From line of the email that placed the order }.
+  // Orders keep their place: whoever was promised the earlier delivery is served first, from whatever now comes first.
+  function move(req, stock, orders, world, today, writers) {
+    var st = Object.prototype.hasOwnProperty.call(stock, req.sku) ? stock[req.sku] : null, on = st ? (st.incoming || []).filter(function (x) { return x.eta === req.from; }) : [];
+    if (!on.length) return { missing: true };
+    if (!C.realDate(req.to)) return { error: "the new day looks like 2026-12-09" };
+    if (req.to === req.from) return { error: "that is the day it is planned for" };
+    if (req.to < today) return { error: "the new day has passed" };
+    if (Date.parse(req.to) - Date.parse(today) > 366 * 864e5) return { error: "the new day is more than a year away" };
+    var incoming = st.incoming.map(function (x) { return x.eta === req.from ? Object.assign({}, x, { eta: req.to }) : x; }).sort(byDay);
+    var left = incoming.map(function (x) { return { eta: x.eta, qty: x.qty }; }), last = left[left.length - 1].eta, later = {}, changes = [];
+    waits(orders, req.sku).sort(byDay).forEach(function (l) {
+      var need = l.qty, now = "";
+      left.forEach(function (x) { if (!need) return; var n = Math.min(need, x.qty); if (n) { x.qty -= n; need -= n; now = x.eta; } });
+      if (need) now = last;
+      var old = later[l.o.po] || C.parseLater(l.o.later);
+      later[l.o.po] = old.map(function (x) { return x.sku === req.sku && x.eta === l.eta && !x.moved ? { sku: x.sku, qty: x.qty, eta: now, moved: true } : x; });
+      if (now === l.eta) return;
+      var c = { po: l.o.po, customer: l.o.customer, sku: req.sku, name: name(world, req.sku), qty: l.qty, was: l.eta, now: now, requested: l.o.requested || "" }, who = (writers || {})[l.o.po];
+      c.missed = !!c.requested && now > c.requested;
+      c.to = who ? C.domainOf(who).address : null;
+      c.text = who ? text(c, who) : null;
+      changes.push(c);
+    });
+    var rows = {};
+    changes.forEach(function (c) { rows[c.po] = later[c.po].map(function (x) { return x.sku + " x" + x.qty + " @" + x.eta; }).join("; "); });
+    return { sku: req.sku, name: name(world, req.sku), from: req.from, to: req.to, qty: on.reduce(function (t, x) { return t + x.qty; }, 0), incoming: incoming, changes: changes, later: rows };
+  }
+
+  var api = { list: list, move: move };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.InboxDeliveries = api;
+})(this);
+</script>
 <script>/* The desk's state and what people can do to it. It starts as the service left it and applies the same rules:
    core.js decides and settles, one person has an email at a time, and every action can be taken back for a while. */
 (function (root) {
@@ -1161,13 +1235,14 @@ if (typeof window !== "undefined") window.InboxCore = api;
   function flush() {
     if (!S.pending) return;
     S.pending.sends.forEach(function (id) { var m = S.mail[id]; if (m.draft && m.draft.state === "approved") { m.draft.state = "sent"; m.status = "sent"; note("draft.sent", "mail:" + id); } });
+    S.pending.letters.forEach(function (po) { note("notice.sent", "order:" + po); });
     S.pending = null;
   }
-  function act(label, fn, sends) {
+  function act(label, fn, sends, letters) {
     flush();
     var was = copy({ mail: S.mail, orders: S.orders, stock: S.stock, customers: S.customers, blocked: S.blocked, rules: S.rules, suggestion: S.suggestion }), files = copy(emails);
     fn();
-    S.pending = { label: label, sends: sends || [], until: Date.now() + UNDO * 1000, was: was, emails: files };
+    S.pending = { label: label, sends: sends || [], letters: letters || [], until: Date.now() + UNDO * 1000, was: was, emails: files };
   }
   function undo() {
     if (!S.pending) return;
@@ -1192,7 +1267,32 @@ if (typeof window !== "undefined") window.InboxCore = api;
     if (m.draft) m.draft.original = m.draft.text;
     P.remember({ orders: { push: function (r) { S.orders[r.po] = r; } }, stock: S.stock, requests: [], waiting: [] }, C.normalize(emails[id]), d);
   }
+  function writers() {
+    var by = {}, out = {};
+    mails().forEach(function (m) { by[m.message_id] = m.from; });
+    orders().forEach(function (o) { if (own(by, o.source)) out[o.po] = by[o.source]; });
+    return out;
+  }
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function undecided(sku, eta) { return mails().filter(function (m) { return m.status === "review" && m.plan && m.plan.lines.some(function (l) { return l.sku === sku && l.eta === eta; }); }).map(function (m) { return m.id; }); }
+  function moving(sku, from, to) { return root.InboxDeliveries.move({ sku: sku, from: from, to: to }, S.stock, orders(), W0, new Date(now()).toISOString().slice(0, 10), writers()); }
   var api = {
+    deliveries: function () { return root.InboxDeliveries.list(S.stock, orders(), W0).map(function (d) { d.undecided = undecided(d.sku, d.eta); return d; }); },
+    moving: moving,
+    moveDelivery: function (sku, from, to) {
+      var m = moving(sku, from, to);
+      if (m.missing || m.error) return false;
+      var waiting = undecided(sku, from), told = m.changes.filter(function (c) { return c.to; }).map(function (c) { return c.po; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+      act(told.length ? (told.length === 1 ? "1 reply leaves" : told.length + " replies leave") : "Delivery moved", function () {
+        S.stock[sku].incoming = m.incoming;
+        Object.keys(m.later).forEach(function (po) { S.orders[po].later = m.later[po]; });
+        // Emails still waiting for a decision are worked out against the new day.
+        waiting.forEach(function (id) { var d = decide(id).d; if (d.plan) { S.mail[id].plan = d.plan; S.mail[id].issues = d.issues; } });
+        m.changes.forEach(function (c) { note("order.moved", "order:" + c.po, c.qty + " x " + c.name + ", " + C.day(c.was) + " to " + C.day(c.now)); });
+        note("delivery.moved", "stock:" + sku, from + " to " + to);
+      }, [], told);
+      return true;
+    },
     S: S, OPEN: OPEN, now: now, mails: mails, isOpen: isOpen, person: person, isLead: isLead, holder: holder, orders: orders, world: world, settling: settling, openMail: openMail,
     shift: shift, cases: cases, undo: undo, flush: flush, left: left, act: act, note: note, email: function (id) { return emails[id]; },
 
@@ -1779,8 +1879,8 @@ window.Icons = {
 
   // ---------- orders ----------
   function ordersPage() {
-    var tabs = [["cases", "By order"], ["Orders", "Orders sheet"], ["HubSpot deals", "Quotes"], ["Helpdesk tickets", "Tickets"], ["AP inbox", "Invoices"], ["Review", "Review sheet"]], open = K.cases().filter(function (c) { return c.open.length; }).length;
-    return head("Orders", n(K.orders().length, "order") + " logged, " + open + " with open mail") + seg(tabs.map(function (t) { return [t[1], t[0] === "cases" ? "#orders" : "#sheets/" + encodeURIComponent(t[0]), V.ordersTab === t[0]]; }), "Orders") + (V.ordersTab === "cases" ? casesView() : sheet(V.ordersTab));
+    var tabs = [["cases", "By order"], ["deliveries", "Deliveries"], ["Orders", "Orders sheet"], ["HubSpot deals", "Quotes"], ["Helpdesk tickets", "Tickets"], ["AP inbox", "Invoices"], ["Review", "Review sheet"]], open = K.cases().filter(function (c) { return c.open.length; }).length;
+    return head("Orders", n(K.orders().length, "order") + " logged, " + open + " with open mail") + seg(tabs.map(function (t) { return [t[1], t[0] === "cases" ? "#orders" : t[0] === "deliveries" ? "#deliveries" : "#sheets/" + encodeURIComponent(t[0]), V.ordersTab === t[0]]; }), "Orders") + (V.ordersTab === "cases" ? casesView() : V.ordersTab === "deliveries" ? deliveriesView() : sheet(V.ordersTab));
   }
   var STATE = { New: "accent", Picking: "warn", Shipped: "good", Delivered: "good", Cancelled: "bad" };
   function state(s) { return { html: badge(s, STATE[s]), text: s }; }
@@ -1814,11 +1914,31 @@ window.Icons = {
     return '<div class="split' + (V.po ? " reading" : "") + '"><section class="olist card flush" aria-label="Orders"><div class="card-head"><label class="search"><span class="sr">Find an order</span>' + ico("search") + '<input class="field" id="q" data-k="q" type="search" placeholder="Find a PO or customer" value="' + esc(V.q) + '"></label></div>' + (list.length ? "<ul>" + list.map(function (c) {
       return '<li><a class="row" href="#orders/' + encodeURIComponent(c.id) + '" data-k="case-' + esc(c.id) + '"' + (cur === c ? ' aria-current="true"' : "") + '><span class="tile">' + ico(c.po ? "package" : "mail") + '</span><span class="txt"><span class="l1"><b>' + esc(caseName(c)) + "</b>" + (c.order ? badge(c.order.status, STATE[c.order.status]) : badge(c.po ? "Not logged" : "No order yet")) + '</span><span class="l2">' + esc(c.customer || "Unknown customer") + '</span><span class="l3"><small>' + n(c.mails.length + c.strangers.length, "email") + "</small>" + (c.open.length ? "<small class=\"strong\">" + c.open.length + " open</small>" : "") + "</span></span></a></li>"; }).join("") + "</ul>" : empty("No match", "", "search")) + '</section><div class="stack">' + (cur ? caseView(cur) : '<section class="card">' + empty("No such order", '<a href="#orders">Back to orders</a>', "package") + "</section>") + "</div></div>";
   }
+  // ---------- deliveries: what waits for each, and what happens when one moves ----------
+  function plus(iso, days) { return new Date(Date.parse(iso) + days * 864e5).toISOString().slice(0, 10); }
+  function deliveriesView() {
+    var all = K.deliveries(), cur = all.filter(function (d) { return d.id === V.arg; })[0] || (V.arg ? null : all.filter(function (d) { return d.promised; })[0] || all[0]);
+    return '<div class="split' + (V.arg ? " reading" : "") + '"><section class="olist card flush" aria-label="Deliveries"><div class="card-head">' + chip("truck", "On the way") + '<div class="end muted">' + all.length + "</div></div>" + (all.length ? "<ul>" + all.map(function (d) {
+      return '<li><a class="row" href="#deliveries/' + encodeURIComponent(d.id) + '" data-k="del-' + esc(d.id) + '"' + (cur && cur.id === d.id ? ' aria-current="true"' : "") + '><span class="tile">' + ico("truck") + '</span><span class="txt"><span class="l1"><b>' + esc(d.name) + "</b>" + badge(C.day(d.eta)) + '</span><span class="l2">' + C.units(d.qty) + '</span><span class="l3"><small>' + (d.promised ? d.promised + " promised" : "None promised") + "</small>" + (d.undecided.length ? '<small class="strong">' + d.undecided.length + " to decide</small>" : "") + "</span></span></a></li>"; }).join("") + "</ul>" : empty("Nothing on the way", "", "truck")) + '</section><div class="stack">' + (cur ? deliveryView(cur) : '<section class="card">' + empty("No such delivery", '<a href="#deliveries">Back to deliveries</a>', "truck") + "</section>") + "</div></div>";
+  }
+  function deliveryView(d) {
+    var to = V.eta && V.eta.id === d.id ? V.eta.to : d.eta, m = to !== d.eta ? K.moving(d.sku, d.eta, to) : null, ok = m && !m.error, told = ok ? m.changes.filter(function (c) { return c.to; }).length : 0;
+    var quick = [[2, "2 days later"], [7, "1 week later"], [14, "2 weeks later"]].map(function (q) { var day = plus(d.eta, q[0]); return '<button type="button" class="btn sm' + (day === to ? " on" : "") + '" data-act="eta" data-id="' + esc(d.id) + '" data-to="' + day + '" aria-pressed="' + (day === to) + '" data-k="eta-' + q[0] + '">' + q[1] + "</button>"; }).join("");
+    var out = '<section class="card case"><div class="caseh"><a class="back btn sm" href="#deliveries" aria-label="Back to deliveries">' + ico("arrow-left") + '</a><div class="grow"><h2>' + esc(d.name) + "</h2><p>" + C.units(d.qty) + " on " + C.day(d.eta) + '</p></div></div><div class="cover"><div class="fillbar" role="img" aria-label="' + d.promised + " of " + C.units(d.qty) + ' promised to orders"><i data-w="' + (d.qty ? Math.min(1, d.promised / d.qty) : 0) + '"></i></div><p><span><i class="dot"></i>' + d.promised + ' promised</span><span class="muted">' + Math.max(0, d.qty - d.promised) + ' free</span></p></div><div class="when"><label><b>Arrives on</b><input class="field" type="date" id="eta" data-k="eta" data-eta="' + esc(d.id) + '" value="' + esc(to) + '"></label><div class="quick">' + quick + "</div></div>" + (m && m.error ? '<p class="note bad" role="alert">' + ico("triangle-alert") + "<span>" + esc(up(m.error)) + ".</span></p>" : "") + "</section>";
+    var rows = ok ? m.changes : d.waiting.map(function (w) { return { po: w.po, customer: w.customer, qty: w.qty, was: d.eta, requested: w.requested }; });
+    var kept = ok ? d.waiting.filter(function (w) { return !m.changes.some(function (c) { return c.po === w.po; }); }) : [];
+    out += card("package", ok ? "Who has to know" : "Orders that wait for it", rows.length || kept.length ? '<ul class="affected">' + rows.map(function (c) {
+      return '<li><div class="ah"><a href="#orders/' + encodeURIComponent(c.po) + '"><b>' + esc(c.po) + "</b></a><small>" + esc(c.customer) + ", " + C.units(c.qty) + '</small></div><p class="hop"><span class="badge">' + C.day(c.was) + "</span>" + (c.now ? ico("arrow-right") + badge(C.day(c.now), c.now > c.was ? "warn" : "good") : "") + (c.now && c.requested ? badge(c.missed ? "Wanted by " + C.day(c.requested) : "Still in time", c.missed ? "bad" : "good") : "") + "</p>" + (c.now ? c.text ? '<div class="well reply"><small>To ' + esc(c.to) + "</small><p>" + esc(c.text) + "</p></div>" : '<p class="note">' + ico("phone") + "<span>No email on this order. Call them.</span></p>" : "") + "</li>"; }).join("") +
+      kept.map(function (w) { return '<li><div class="ah"><a href="#orders/' + encodeURIComponent(w.po) + '"><b>' + esc(w.po) + "</b></a><small>" + esc(w.customer) + ", " + C.units(w.qty) + '</small></div><p class="hop">' + badge("Same day, from another delivery", "good") + "</p></li>"; }).join("") + "</ul>" : empty(ok ? "Nobody has to know" : "No order waits for it", "", "check"), rows.length ? '<span class="muted">' + rows.length + "</span>" : "");
+    if (d.undecided.length) out += card("scale", "Still to decide", '<ul class="affected">' + d.undecided.map(function (id) { return '<li class="slim"><a href="#mail/' + id + '"><b>' + esc(S.mail[id].subject) + '</b></a><small class="grow">' + when(S.mail[id].received) + "</small>" + needBadge(S.mail[id]) + "</li>"; }).join("") + "</ul>", '<span class="muted">' + d.undecided.length + "</span>");
+    if (ok) out += '<div class="movebar card">' + '<div class="grow"><b>' + C.day(d.eta) + " to " + C.day(to) + "</b><small>" + n(m.changes.length, "order") + ", " + n(told, "reply", "replies") + "</small></div>" + btn("Cancel", "eta", { id: d.id }) + btn(told ? "Move it and send " + n(told, "reply", "replies") : "Move it", "move", { main: 1, id: d.id, icon: told ? "send" : "check" }) + "</div>";
+    return out;
+  }
   var STEPS = [["New", "package"], ["Picking", "store"], ["Shipped", "truck"], ["Delivered", "check"]];
   function caseView(c) {
     var ev = c.mails.concat(c.strangers).map(function (id) { var m = S.mail[id]; return { at: Date.parse(m.received), m: m, apart: c.strangers.indexOf(id) >= 0 }; });
     if (c.order && c.order.shipped) ev.push({ at: Date.parse(c.order.shipped + "T16:00:00Z"), i: "truck", t: "Shipped with " + c.order.carrier, d: "Tracking " + c.order.tracking });
-    S.log.concat(D.day.audit).forEach(function (a) { if (a.target === "order:" + c.po && a.action === "order.settled") ev.push({ at: a.at * 1000, i: "check", t: "Settled by " + K.person(a.actor), d: a.local ? a.detail : eur(a.detail.before) + " to " + eur(a.detail.after) }); });
+    S.log.concat(D.day.audit).forEach(function (a) { if (a.target === "order:" + c.po && a.action === "order.moved") ev.push({ at: a.at * 1000, i: "truck", t: "Delivery day moved by " + K.person(a.actor), d: a.detail }); if (a.target === "order:" + c.po && a.action === "order.settled") ev.push({ at: a.at * 1000, i: "check", t: "Settled by " + K.person(a.actor), d: a.local ? a.detail : eur(a.detail.before) + " to " + eur(a.detail.after) }); });
     ev.sort(function (a, b) { return a.at - b.at; });
     var o = c.order, lines = o ? C.parseItems(o.items) : [], late = o ? C.parseLater(o.later) : [], next = c.open.filter(function (i) { return c.strangers.indexOf(i) < 0; }).pop(), at = o ? STEPS.map(function (s) { return s[0]; }).indexOf(o.status) : -1;
     var facts = o ? [["map-pin", "Deliver to", o.ship_to], ["calendar-days", "Wanted by", o.requested && C.day(o.requested)], ["truck", "Tracking", o.tracking]].filter(function (f) { return f[2]; }) : [];
@@ -1941,8 +2061,9 @@ window.Icons = {
         acc.split(",").forEach(function (id) { var m = own(S.mail, id) && S.mail[id]; if (m && m.status === "review" && !risky(m)) K.resolve(id, "accepted", "Accepted"); });
         V.view = "rules"; V.rule = null;
       },
-      orders: function () { V.view = "orders"; V.ordersTab = "cases"; V.po = arg; },
-      sheets: function () { V.view = "orders"; V.ordersTab = arg || "Orders"; },
+      orders: function () { V.view = "orders"; V.ordersTab = "cases"; V.po = arg; V.arg = null; },
+      sheets: function () { V.view = "orders"; V.ordersTab = arg || "Orders"; V.arg = null; },
+      deliveries: function () { V.view = "orders"; V.ordersTab = "deliveries"; V.arg = arg; V.eta = null; },
       shift: function () { V.view = "shift"; }, rules: function () { V.view = "rules"; V.rule = null; },
       workflow: function () { V.view = "workflows"; V.arg = ["inbox", null]; }, node: function () { V.view = "workflows"; V.arg = ["inbox", arg]; }, library: function () { V.view = "workflows"; V.arg = ["library", arg]; },
       admin: function () { admin(arg || "settings"); }, settings: function () { admin("settings"); }, errors: function () { admin("errors"); }, evals: function () { admin("checks"); }, ops: function () { admin("alerts"); },
@@ -1953,7 +2074,7 @@ window.Icons = {
 
   // ---------- drawing ----------
   var kit = { esc: esc, n: n, up: up, table: table, card: card, chip: chip, kpi: kpi, seg: seg, head: head, badge: badge, avatar: avatar, ico: ico, btn: btn, empty: empty, when: when, places: PLACES, paths: paths, render: function () { render(); } };
-  function undoBar() { return S.pending ? '<div class="toast" role="region" aria-label="Undo"><span>' + esc(S.pending.label) + (S.pending.sends.length ? " in <b data-left>" + K.left() + "</b> s" : "") + '</span><button type="button" class="btn" data-act="undo" data-k="undo">' + ico("undo-2") + "Undo</button></div>" : ""; }
+  function undoBar() { return S.pending ? '<div class="toast" role="region" aria-label="Undo"><span>' + esc(S.pending.label) + (S.pending.sends.length || S.pending.letters.length ? " in <b data-left>" + K.left() + "</b> s" : "") + '</span><button type="button" class="btn" data-act="undo" data-k="undo">' + ico("undo-2") + "Undo</button></div>" : ""; }
   function key() { return V.view + V.id + V.po + V.arg; }
   function render() {
     var a = document.activeElement, k = a && a.dataset && a.dataset.k, sel = k && a.type !== "number" && a.selectionStart != null ? [a.selectionStart, a.selectionEnd] : null;
@@ -1982,7 +2103,7 @@ window.Icons = {
   function save(state) { var c = K.clean(V.rule); c.id = V.rule.id; c.n = V.rule.n; K.saveRule(c, state); V.rule = null; render(); }
 
   var ACT = {
-    undo: function () { var id = S.pending.sends[0] || S.pending.id; K.undo(); if (id && V.view === "mail") { V.id = id; V.pane = true; history.replaceState(null, "", "#mail/" + id); } say("Taken back"); render(); },
+    undo: function () { var id = S.pending.sends[0] || S.pending.id; K.undo(); if (V.ordersTab === "deliveries" && V.view === "orders") { V.arg = V.eta = null; history.replaceState(null, "", "#deliveries"); } if (id && V.view === "mail") { V.id = id; V.pane = true; history.replaceState(null, "", "#mail/" + id); } say("Taken back"); render(); },
     take: function (id) { K.take(id); render(); }, drop: function (id) { K.drop(id); render(); },
     "to-lead": function (id) { K.hand(id, "tom"); say("Handed to " + K.person("tom")); render(); },
     settle: function (id) { K.settle(id, V.choice[id], typed(S.mail[id], facts(S.mail[id])).trim()); delete V.text[id]; next(); },
@@ -1995,6 +2116,8 @@ window.Icons = {
     bulk: function () { V.bulk = true; render(); }, "bulk-no": function () { V.bulk = false; render(); },
     "bulk-go": function () { K.approve(K.bulk().ok.map(function (m) { return m.id; }), {}); V.bulk = false; next(); },
     deal: function () { K.deal(); render(); },
+    eta: function (id, kit, t) { V.eta = t.dataset.to ? { id: id, to: t.dataset.to } : null; render(); },
+    move: function (id) { var p = id.split("@"), to = V.eta && V.eta.to; if (!to || !K.moveDelivery(p[0], p[1], to)) return; V.eta = null; V.arg = p[0] + "@" + to; history.replaceState(null, "", "#deliveries/" + encodeURIComponent(V.arg)); render(); window.scrollTo(0, 0); },
     "rule-new": function () { edit({ name: "", when: {}, then: {} }); }, "rule-edit": function (id) { edit(JSON.parse(JSON.stringify(S.rules.filter(function (r) { return r.id === id; })[0]))); },
     "rule-no": function () { V.rule = null; render(); }, "rule-drop": function () { K.dropRule(V.rule.id); V.rule = null; render(); },
     "rule-live": function () { save("live"); }, "rule-trial": function () { save("trial"); }, "rule-off": function () { save("off"); },
@@ -2005,11 +2128,12 @@ window.Icons = {
     var t = ev.target.closest("[data-act]");
     if (!t || t.disabled) return;
     var f = ACT[t.dataset.act] || window.Admin.act[t.dataset.act] || window.Workflows.act[t.dataset.act];
-    if (f) { ev.preventDefault(); f(t.dataset.id, kit); }
+    if (f) { ev.preventDefault(); f(t.dataset.id, kit, t); }
   });
   document.addEventListener("change", function (ev) {
     var t = ev.target, d = t.dataset || {};
     if (t.id === "as") { S.as = t.value; render(); return; }
+    if (d.eta) { V.eta = t.value ? { id: d.eta, to: t.value } : null; render(); return; }
     if (t.id === "how") { V.how = t.value; return; }
     if (d.hand && t.value) { K.hand(d.hand, t.value); render(); return; }
     if (d.close && t.value) { K.resolve(d.close, t.value, "Closed"); next(); return; }

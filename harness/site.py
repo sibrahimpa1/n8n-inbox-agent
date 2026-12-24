@@ -12,7 +12,7 @@ from . import evals
 from .replay import DEFAULT_FAILURES, ROOT, load
 
 WEB = ROOT / "web"
-SCRIPTS = {"CORE": ROOT / "src" / "core.js", "PIPELINE": ROOT / "src" / "pipeline.js", "CASES": ROOT / "src" / "cases.js", "SHIFT": ROOT / "src" / "shift.js",
+SCRIPTS = {"CORE": ROOT / "src" / "core.js", "PIPELINE": ROOT / "src" / "pipeline.js", "CASES": ROOT / "src" / "cases.js", "SHIFT": ROOT / "src" / "shift.js", "DELIVERIES": ROOT / "src" / "deliveries.js",
            "DESK": WEB / "desk.js", "ICONS": WEB / "icons.js", "WORKFLOWS": WEB / "workflows.js", "ADMIN": WEB / "admin.js", "APP": WEB / "app.js"}
 
 

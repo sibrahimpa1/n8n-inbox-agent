@@ -627,6 +627,6 @@ function template(out, msg, f, world) {
   return g + " thanks for your email.";
 }
 
-const api = { shownName, realDate, greeting, NOT_CONFIRMED, CHANNELS, closeError, trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
+const api = { units, shownName, realDate, greeting, NOT_CONFIRMED, CHANNELS, closeError, trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (typeof window !== "undefined") window.InboxCore = api;

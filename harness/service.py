@@ -20,6 +20,7 @@ import os
 
 from workflow import library, rules
 
+from .deliveries import Deliveries
 from .desk import Desk
 from .inbox import InboxDesk
 from .platform import net
@@ -143,7 +144,7 @@ class LiveOutbound(Outbound):
         return {"name": self.name, "mode": "live", "configured": True, "calls": len(self.calls)}
 
 
-class Service(InboxDesk, Desk):
+class Service(InboxDesk, Desk, Deliveries):
     def __init__(self, store=None, token=None, allow_user_header=True):
         self.s = store or Store()
         self.audit = Audit(self.s)
@@ -163,6 +164,7 @@ class Service(InboxDesk, Desk):
         self.jobs.on_dead = self._on_dead
         self._inbox_init()
         self._desk_init()
+        self._deliveries_init()
 
         @self.jobs.handler("flow.run")
         def run(p, job):
