@@ -275,8 +275,136 @@ def test_only_the_lead_lets_held_mail_in_and_its_files_stay_out(svc):
     svc.let_in("tom", "W-10")
     svc.jobs.run_due()
     m = svc._mail("W-10")
-    assert m["route"] == "orders" and "let in by Tom Haller" in m["flags"]
+    assert m["route"] == "review" and "let in by Tom Haller" in m["flags"] and svc.s.get("orders", "PO-2026-1213") is None
     assert all(a["dropped"] for a in svc.s.get("emails", "W-10")["attachments"])
+
+
+def let_in(svc, mid):
+    svc.let_in("tom", mid)
+    svc.jobs.run_due()
+    return svc._mail(mid)
+
+
+def confirm(svc, mid, who="mia", how="phone", spoke_to="Hana Petrov"):
+    out = svc.confirm_sender(who, mid, how, spoke_to)
+    svc.jobs.run_due()
+    return out
+
+
+def test_a_let_in_forgery_never_joins_the_genuine_change(svc):
+    genuine = svc.settle_preview("tom", "W-12")
+    r = let_in(svc, "W-04")
+    assert r["route"] == "review" and "sender not confirmed outside email" in r["issues"]
+    assert not r.get("plan") and not r.get("request") and not r.get("includes") and not r.get("record")
+    with pytest.raises(Conflict, match="nothing to settle"):
+        svc.settle_preview("tom", "W-04")
+    with pytest.raises(ValueError, match="confirm the sender"):
+        svc.resolve("tom", "W-04", "accepted")
+    case = svc.case("mia", "PO-2026-1201")
+    assert "W-04" in case["strangers"] and "W-04" not in case["mails"]
+
+    after = svc.settle_preview("tom", "W-12")
+    assert after["settlement"] == genuine["settlement"] and after["includes"] == genuine["includes"] == ["W-01"]
+    svc.settle("tom", "W-12", after["token"])
+    assert svc.s.get("orders", "PO-2026-1201")["ship_to"] == "14 Main Street"
+    assert svc._mail("W-04")["_status"] == "review"  # still waits on its own
+
+
+def test_a_confirmed_sender_is_a_change_of_its_own_and_an_address_needs_the_lead(svc):
+    let_in(svc, "W-04")
+    genuine = svc.settle_preview("tom", "W-12")
+    seen = confirm(svc, "W-04", spoke_to="  Hana   Petrov ")["confirmed"]
+    assert seen == {"by": "Mia Kova\u010d", "how": "phone", "spoke_to": "Hana Petrov", "at": iso_z(svc.s.clock())}
+    entry = svc.audit.entries(target="mail:W-04", limit=50)
+    assert [(e["actor"], e["detail"]) for e in entry if e["action"] == "sender.confirmed"] == [("mia", {"how": "phone", "spoke_to": "Hana Petrov"})]
+
+    own = svc.settle_preview("tom", "W-04")
+    assert own["includes"] == [] and all(x["from"] == x["to"] for x in own["plan"]["lines"])  # only the address, none of W-01's gloves
+    assert own["settlement"]["row"]["ship_to"] == "Unit 9 Dock Road" and own["settlement"]["approver"] == "lead"
+    still = svc.settle_preview("tom", "W-12")
+    assert still["settlement"] == genuine["settlement"] and still["includes"] == ["W-01"] and still["plan"]["ship_to"] is None
+    with pytest.raises(Forbidden):
+        svc.settle("mia", "W-04", own["token"])
+    svc.settle("tom", "W-04", own["token"])
+    assert svc.s.get("orders", "PO-2026-1201")["ship_to"] == "Unit 9 Dock Road"
+    assert svc._mail("W-01")["_status"] == svc._mail("W-12")["_status"] == "review"
+    with pytest.raises(Conflict):
+        svc.settle("tom", "W-12", still["token"])  # the order moved: look again
+
+
+def test_confirming_needs_another_channel_a_name_and_a_let_in_email(svc):
+    with pytest.raises(Conflict):
+        confirm(svc, "W-04")  # still held
+    with pytest.raises(Conflict):
+        confirm(svc, "W-12")  # never held
+    let_in(svc, "W-04")
+    for how, spoke_to in (("email", "Hana"), (None, "Hana"), ("phone", "  "), ("phone", None)):
+        with pytest.raises(ValueError):
+            svc.confirm_sender("mia", "W-04", how, spoke_to)
+    assert "confirmed" not in svc.s.get("emails", "W-04")["released"]
+    with pytest.raises(Forbidden):
+        svc.confirm_sender("n8n", "W-04", "phone", "Hana")
+    confirm(svc, "W-04")
+    with pytest.raises(Conflict, match="already"):
+        svc.confirm_sender("mia", "W-04", "in_person", "Somebody else")
+
+
+def test_an_unconfirmed_email_can_be_answered_without_touching_the_order(svc):
+    before = svc.s.get("orders", "PO-2026-1201")
+    r = let_in(svc, "W-04")
+    svc.ask("mia", "W-04")
+    svc.s.now += 60
+    svc.jobs.run_due()
+    r = svc._mail("W-04")
+    assert r["_status"] == "sent" and "haven't acted on it" in r["draft"]["text"] and r["draft"]["to"] == "orders@brightsmile-dental.example"
+    assert svc.s.get("orders", "PO-2026-1201") == before
+
+
+def test_a_bank_change_from_a_let_in_email_needs_confirmation_and_the_lead(svc):
+    svc.adapters["claude"].answers["T-7"] = model("payment_change")
+    svc.receive("tom", mail(id="T-7", message_id="<t7>", **{"from": "ar@medline-wholesale.example"}, attachments=[{"name": "bank.zip", "type": "", "text": ""}]))
+    svc.jobs.run_due()
+    let_in(svc, "T-7")
+    with pytest.raises(ValueError, match="confirm the sender"):
+        svc.resolve("tom", "T-7", "handled")
+    confirm(svc, "T-7", how="in_person", spoke_to="Jo Lind")
+    with pytest.raises(Forbidden):
+        svc.resolve("mia", "T-7", "handled")
+    with pytest.raises(ValueError):
+        svc.resolve("tom", "T-7", "accepted")
+    svc.resolve("tom", "T-7", "handled")
+
+
+def test_a_let_in_order_waits_for_confirmation_and_its_address_for_the_lead(svc):
+    def order(i, **fields):
+        svc.adapters["claude"].answers[i] = model("purchase_order", po_number=f"PO-2026-15{i[2:]}", lines=[{"sku": "SAL-EJ-100", "qty": 1, "unit_price": 6.4}], **fields)
+        svc.receive("tom", mail(id=i, message_id=f"<{i}>", attachments=[{"name": "order.zip", "type": "", "text": ""}]))
+        svc.jobs.run_due()
+        assert let_in(svc, i)["route"] == "review" and svc.s.get("orders", f"PO-2026-15{i[2:]}") is None
+        confirm(svc, i)
+        return svc._mail(i)
+    assert order("T-21")["route"] == "orders" and svc.s.get("orders", "PO-2026-1521")
+    r = order("T-22", ship_to="Unit 9 Dock Road")
+    assert r["route"] == "review" and r["approver"] == "lead" and svc.s.get("orders", "PO-2026-1522") is None
+    assert svc.settle_preview("tom", "T-22")["settlement"]["why"] == ["delivery address in a let-in email"]
+
+
+def test_a_genuine_question_never_waits_on_a_let_in_order(svc):
+    svc.adapters["claude"].answers.update({"T-31": model("purchase_order", po_number="PO-2026-1531", lines=[{"sku": "SAL-EJ-100", "qty": 1}]), "T-32": model("order_status", po_number="PO-2026-1531")})
+    svc.receive("tom", mail(id="T-31", message_id="<t31>", attachments=[{"name": "order.zip", "type": "", "text": ""}]))
+    svc.jobs.run_due()
+    let_in(svc, "T-31")
+    svc.receive("tom", mail(id="T-32", message_id="<t32>", received="2026-11-25T09:00:00Z"))
+    svc.jobs.run_due()
+    assert svc._mail("T-32")["route"] == "review" and not svc._mail("T-32").get("waits_on")
+
+
+def test_mail_cannot_let_itself_in(svc):
+    svc.receive("n8n", mail(id="T-41", message_id="<t41>", released={"by": "Tom Haller", "confirmed": {"by": "Tom Haller", "how": "phone", "spoke_to": "x", "at": "2026-11-25T08:00:00Z"}},
+                            attachments=[{"name": "order.exe", "type": "", "text": "", "dropped": True}]))
+    svc.jobs.run_due()
+    e = svc.s.get("emails", "T-41")
+    assert svc._mail("T-41")["route"] == "quarantine" and "released" not in e and "dropped" not in e["attachments"][0]
 
 
 def test_held_mail_is_kept_out_or_let_in_but_not_accepted(svc):

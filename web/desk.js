@@ -28,7 +28,7 @@
   function context(id) {
     var requests = [], waiting = [];
     mails().forEach(function (m) {
-      if (m.id === id || m.status !== "review") return;
+      if (m.id === id || m.status !== "review" || emails[m.id].released) return;  // a let-in email is settled on its own
       if (m.request) requests.push(m.request);
       else if (m.type === "purchase_order" && m.record && m.record.key) waiting.push({ po: m.record.key, mail: m.id, customer: m.record.row.customer });
     });
@@ -70,7 +70,7 @@
     return root.InboxCases.buildCases(mails().map(function (m) {
       var e = emails[m.id];
       return { id: m.id, message_id: m.message_id, from: m.from, domain: m.domain, subject: m.subject, text: m.text, received: m.received, headers: e.headers, attachments: e.attachments,
-        type: m.type, fields: (m.reading || {}).fields, route: m.route, held: m.route === "quarantine", spoof: m.issues.indexOf("possible spoofed sender") >= 0, done: !isOpen(m) };
+        type: m.type, fields: (m.reading || {}).fields, route: m.route, held: m.route === "quarantine", spoof: m.issues.indexOf("possible spoofed sender") >= 0, unconfirmed: !!e.released && !e.released.confirmed, done: !isOpen(m) };
     }), orders(), world());
   }
 
@@ -100,6 +100,14 @@
   function reply(m, text, original, approver) {
     m.draft = { to: m.sender, subject: "Re: " + m.subject, text: text, original: original, by: text === original ? "template" : "person", approver: approver, state: "approved", approved_by: S.as };
     m.status = "approved";
+  }
+  // Decided afresh after the lead let it in or somebody confirmed the sender.
+  function again(id) {
+    var d = decide(id).d, m = S.mail[id], keep = { id: 1, message_id: 1, from: 1, sender: 1, domain: 1, subject: 1, received: 1, text: 1, redacted: 1, trust: 1, claim: 1, assigned: 1 };
+    Object.keys(m).forEach(function (k) { if (!keep[k]) delete m[k]; });
+    Object.assign(m, d, { released: emails[id].released, reading: D.answers[id], status: d.draft ? "awaiting" : d.route });
+    if (m.draft) m.draft.original = m.draft.text;
+    P.remember({ orders: { push: function (r) { S.orders[r.po] = r; } }, stock: S.stock, requests: [], waiting: [] }, C.normalize(emails[id]), d);
   }
   var api = {
     S: S, OPEN: OPEN, now: now, mails: mails, isOpen: isOpen, person: person, isLead: isLead, holder: holder, orders: orders, world: world, settling: settling, openMail: openMail,
@@ -132,19 +140,26 @@
       }, ids);
     },
     discard: function (id) { act("Draft discarded", function () { S.mail[id].draft.state = "discarded"; S.mail[id].status = "discarded"; note("draft.discarded", "mail:" + id); }); },
-    resolve: function (id, outcome, label) { act(label, function () { S.mail[id].status = "resolved"; S.mail[id].resolved = { by: S.as, outcome: outcome }; note("review.resolved", "mail:" + id, outcome); }); },
+    closeError: function (id, outcome) { return C.closeError(S.mail[id], outcome, isLead()); },
+    resolve: function (id, outcome, label) { if (api.closeError(id, outcome)) return; act(label, function () { S.mail[id].status = "resolved"; S.mail[id].resolved = { by: S.as, outcome: outcome }; note("review.resolved", "mail:" + id, outcome); }); },
     letIn: function (id) {
       act("Let in without its files", function () {
-        var e = emails[id], m = S.mail[id];
+        var e = emails[id];
         e.attachments = e.attachments.map(function (a) { return Object.assign({}, a, { dropped: true, text: "" }); });
         e.released = { by: person(S.as) };
-        var d = decide(id).d, keep = { id: 1, message_id: 1, from: 1, sender: 1, domain: 1, subject: 1, received: 1, text: 1, redacted: 1, trust: 1 };
-        Object.keys(m).forEach(function (k) { if (!keep[k]) delete m[k]; });
-        Object.assign(m, d, { reading: D.answers[id], status: d.draft ? "awaiting" : d.route });
-        if (m.draft) m.draft.original = m.draft.text;
-        P.remember({ orders: { push: function (r) { S.orders[r.po] = r; } }, stock: S.stock, requests: [], waiting: [] }, C.normalize(e), d);
+        again(id);
         note("quarantine.released", "mail:" + id);
       });
+    },
+    confirmSender: function (id, how, spokeTo) {
+      var e = emails[id], to = String(spokeTo || "").split(/\s+/).filter(Boolean).join(" ").slice(0, 80);
+      if (!e.released || e.released.confirmed || S.mail[id].status !== "review" || !Object.prototype.hasOwnProperty.call(C.CHANNELS, how) || !to) return false;
+      act("Sender confirmed", function () {
+        e.released = Object.assign({}, e.released, { confirmed: { by: person(S.as), how: how, spoke_to: to, at: new Date(now()).toISOString() } });
+        again(id);
+        note("sender.confirmed", "mail:" + id, C.CHANNELS[how] + ", " + to);
+      });
+      return true;
     },
     block: function (id) {
       var dom = S.mail[id].domain;

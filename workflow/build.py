@@ -88,7 +88,7 @@ return $input.all().map((item, i) => {
   const d = decide(msg, msg.screen, model, { orders, requests: state.requests, waiting: state.waiting }, Object.assign({}, WORLD, { stock: stockNow() }));
   if (d.route === 'orders' && !d.duplicate) state.pos = state.pos.concat([Object.assign({}, d.record.row)]).slice(-5000);
   if (d.request) state.requests = state.requests.concat([d.request]).slice(-500);
-  if (d.route === 'review' && d.type === 'purchase_order' && d.record && d.record.key)
+  if (!d.apart && d.route === 'review' && d.type === 'purchase_order' && d.record && d.record.key)
     state.waiting = state.waiting.concat([{ po: d.record.key, mail: msg.id, customer: d.record.row.customer }]).slice(-500);
   return { json: Object.assign({ message_id: msg.message_id, thread_id: msg.thread_id, sender: msg.sender, subject: msg.subject }, d) };
 });

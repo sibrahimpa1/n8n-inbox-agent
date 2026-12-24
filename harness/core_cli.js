@@ -17,6 +17,7 @@ const ops = {
   screen: () => { const msg = C.normalize(req.email); return { msg: msg, screen: C.prescreen(msg, req.seen || [], req.world) }; },
   decide: decide,
   settle: () => { const out = decide(); if (out.decision.plan) out.settlement = C.settle(out.decision.plan, req.choice, out.msg, req.world); return out; },
+  close: () => ({ why: C.closeError(req.mail, req.outcome, req.lead) }),
   check: () => ({ reason: C.checkReply(req.text, req.facts || []) }),
   cases: () => ({ cases: Cases.buildCases(req.mails, req.orders, req.world) }),
   shift: () => { const items = Shift.items(req.mails, req.world, req.now); return { items: items, people: req.people, plan: Shift.plan(items, req.people, req.world, req.now) }; },

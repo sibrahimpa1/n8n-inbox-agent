@@ -14,7 +14,7 @@
     return out;
   }
 
-  // mails: { id, message_id, from, domain, subject, text, received, headers, attachments, type, fields, route, done, held }
+  // mails: { id, message_id, from, domain, subject, text, received, headers, attachments, type, fields, route, done, held, spoof, unconfirmed }
   function buildCases(mails, orders, world) {
     var byTracking = {}, byMessage = {}, names = {}, cases = {};
     orders.forEach(function (o) { if (o.tracking) byTracking[o.tracking] = o.po; });
@@ -45,7 +45,7 @@
       var r = resolve(m, []), who = world.customers[m.domain] ? world.customers[m.domain].name : "";
       var carrier = world.suppliers.indexOf(m.domain) >= 0;
       if (r.pos.length) return r.pos.forEach(function (po) {
-        var c = get(po, po), unsafe = m.held || m.spoof;
+        var c = get(po, po), unsafe = m.held || m.spoof || m.unconfirmed;
         if (!c.customer && !unsafe) { c.customer = who || m.domain; c.domain = m.domain; }
         (unsafe || (c.customer !== (who || m.domain) && !carrier) ? c.strangers : c.mails).push(m.id);
         if (!m.done) c.open.push(m.id);

@@ -10,7 +10,7 @@ An n8n agent for a shared inbox such as orders@, with the desk where people fini
 
 - **Reads and routes.** Orders and their PDFs, order changes, quotes, complaints, tracking questions and supplier invoices go to Google Sheets, HubSpot, the helpdesk or accounts. Resent orders stay one row.
 - **Settles order changes.** A change is worked out against the logged order, the price list and the free stock: what can ship now, what follows and when, the new total, and who has to approve it. The reply is written from the choice you make. Two emails about the same change get one answer.
-- **Holds doubtful mail.** Failed sender checks, lookalike domains and files that can run code are held before the model sees them. Only the lead lets them in, and the files stay out. A new bank account can never be accepted.
+- **Holds doubtful mail.** Failed sender checks, lookalike domains and files that can run code are held before the model sees them. Only the lead lets them in, and the files stay out. A let-in email can be answered, but it changes no order until somebody has spoken to the sender by phone or in person, and it is never merged with the customer's own request. A new address or bank account from it also needs the lead.
 - **Shares out the shift.** One person has an email at a time. Mail is sorted by when the answer is due in opening hours, split between the people working, and the desk shows what will be late if someone leaves.
 - **Learns by asking.** The team writes routing rules, tries them on past mail and runs them on trial first. After two accepted orders from an unknown practice, it suggests adding the customer and shows what would change.
 

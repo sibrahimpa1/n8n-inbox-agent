@@ -1,7 +1,7 @@
 (function () {
   "use strict";
   var D = window.MAILROOM, K = window.Desk, S = K.S, C = window.InboxCore, W0 = D.world;
-  var V = { view: "mail", slot: "todo", id: null, pane: false, choice: {}, text: {}, bulk: false, po: null, ordersTab: "cases", rule: null, arg: null, q: "" };
+  var V = { how: "phone", spoke: {}, view: "mail", slot: "todo", id: null, pane: false, choice: {}, text: {}, bulk: false, po: null, ordersTab: "cases", rule: null, arg: null, q: "" };
 
   // ---------- small things ----------
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -59,6 +59,7 @@
   function need(m) {
     if (m.status === "quarantine") return m.trust.reasons.some(function (r) { return r.id === "file"; }) ? "Unsafe file" : "Sender not proven";
     if (m.status === "review") {
+      if (unconfirmed(m)) return "Confirm the sender";
       if (m.type === "order_change") return "Order change";
       if (risky(m)) return "Doubtful sender";
       if (m.waits_on) return "Waits for an order";
@@ -103,6 +104,8 @@
   }
   // A sender who failed a check stays marked after the lead lets the email in.
   function distrust(m) { return ((m.trust || {}).reasons || []).length ? doubts({ trust: m.trust, flags: [] }) : ""; }
+  function unconfirmed(m) { return m.issues.indexOf(C.NOT_CONFIRMED) >= 0; }
+  function vouched(m) { var c = m.released && m.released.confirmed; return c ? '<p class="hint">Sender confirmed ' + esc(C.CHANNELS[c.how]) + ". " + esc(c.by) + " spoke to " + esc(c.spoke_to) + ", " + when(c.at) + ".</p>" : ""; }
   function letter(m) {
     var x = K.shift().items.filter(function (i) { return i.id === m.id; })[0], h = K.holder(m), mine = h === S.as, locked = !!h && !mine && K.isOpen(m);
     var po = (m.plan && m.plan.po) || (m.record && (m.record.key || m.record.row.po)) || (m.lookup && m.lookup.po) || ((m.reading || {}).fields || {}).po_number;
@@ -128,7 +131,7 @@
       var later = K.mails().filter(function (y) { return y.status === "review" && (y.includes || []).indexOf(m.id) >= 0; })[0];
       if (later) return '<section class="do"><h2>Part of a later request</h2><p>Settled together with <a href="#mail/' + later.id + '">' + esc(later.subject) + "</a> from " + when(later.received) + ".</p></section>";
       var p = m.plan && K.settling(m.id, V.choice[m.id]);
-      return p ? settleBox(m, p, locked) : m.question ? questionBox(m, locked) : reviewBox(m, locked);
+      return unconfirmed(m) ? confirmBox(m, locked) : p ? settleBox(m, p, locked) : m.question ? questionBox(m, locked) : reviewBox(m, locked);
     }
     var done = '<section class="do"><h2>' + esc(need(m)) + "</h2>" + doubts(m);
     if (m.resolved) done += "<p>" + esc(K.person(m.resolved.by)) + (m.resolved.note ? ": " + esc(m.resolved.note.replace(/^with (\S+)$/, function (_, i) { return "with " + ((S.mail[i] || {}).subject || i); })) : "") + "</p>";
@@ -151,7 +154,7 @@
     var s = p.s, plan = p.plan, choice = V.choice[m.id] || {}, lead = s.approver === "lead" && !K.isLead(), bad = problem(m);
     var title = { cancel: "Cancel " + plan.po, change: plan.locked ? plan.po + " can't be changed" : "Change " + plan.po, order: "Order " + plan.po }[plan.kind], isNew = plan.kind === "order";
     var priced = plan.lines.some(function (l) { return l.stated != null && l.stated !== l.list; });
-    var out = '<section class="do"><h2>' + title + "</h2>" + distrust(m) + (plan.conflicts.length ? '<ul class="why bad">' + plan.conflicts.map(function (c) { return "<li>" + esc(named(c.text)) + "</li>"; }).join("") + "</ul>" : "");
+    var out = '<section class="do"><h2>' + title + "</h2>" + distrust(m) + vouched(m) + (plan.conflicts.length ? '<ul class="why bad">' + plan.conflicts.map(function (c) { return "<li>" + esc(named(c.text)) + "</li>"; }).join("") + "</ul>" : "");
     if (plan.lines.length) out += '<div class="scroll" tabindex="0" role="region" aria-label="Order lines"><table class="lines"><thead><tr><th scope="col">Product</th>' + (isNew ? "" : '<th scope="col" class="num">Now</th>') + '<th scope="col" class="num">Asked</th><th scope="col" class="num">In stock</th><th scope="col" class="num">List price</th>' + (priced ? '<th scope="col" class="num">In email</th>' : "") + "</tr></thead><tbody>" + plan.lines.map(function (l) {
       return "<tr><td>" + esc(l.name) + "</td>" + (isNew ? "" : '<td class="num">' + l.from + "</td>") + '<td class="num' + (l.from !== l.to ? " strong" : "") + '">' + l.to + '</td><td class="num' + (l.short && !plan.locked ? " late" : "") + '">' + (l.free == null ? "" : l.free) + '</td><td class="num">' + l.list.toFixed(2) + "</td>" +
         (priced ? '<td class="num' + (l.stated != null && l.stated !== l.list ? " late" : "") + '">' + (l.stated == null ? "" : l.stated.toFixed(2)) + "</td>" : "") + "</tr>"; }).join("") + "</tbody></table></div>";
@@ -170,6 +173,11 @@
     if (p.includes.length) out += '<p class="hint">Also answers ' + p.includes.map(function (i) { return '<a href="#mail/' + i + '">' + esc(S.mail[i].subject) + "</a>"; }).join(" and ") + ".</p>";
     return out + editor(m, typed(m, s.text)) + warn(bad) + '<div class="acts">' + (lead ? toLead(m, locked) : btn(plan.locked ? "Send reply" : "Settle and send", "settle", { main: 1, id: m.id, off: locked || bad })) + other(m, locked) + "</div></section>";
   }
+  function confirmBox(m, locked) {
+    var bad = m.question && problem(m), to = V.spoke[m.id] || "";
+    return '<section class="do"><h2>Confirm the sender first</h2>' + distrust(m) + '<p>' + (m.type === "payment_change" ? "No bank detail" : m.type === "invoice" ? "No bill" : "No order") + ' changes until somebody has spoken to them. Use a number you already have, not one from this email.</p><div class="confirm"><label>How<select data-k="how" id="how"' + (locked ? " disabled" : "") + ">" + opt("phone", "By phone", V.how) + opt("in_person", "In person", V.how) + '</select></label><label>Who you spoke to<input data-spoke="' + m.id + '" data-k="spoke" maxlength="80" autocomplete="off" value="' + esc(to) + '"' + (locked ? " disabled" : "") + '></label></div><div class="acts">' + btn("Sender confirmed", "confirm", { main: 1, id: m.id, off: locked || !to.trim() }) + other(m, locked) + "</div>" +
+      (m.question ? editor(m, typed(m, m.question)) + warn(bad) + '<div class="acts">' + btn("Send reply and close", "ask", { id: m.id, off: locked || bad }) + "</div>" : "") + "</section>";
+  }
   function questionBox(m, locked) {
     var bad = problem(m);
     return '<section class="do"><h2>Something is missing</h2>' + distrust(m) + issues(m) + editor(m, typed(m, m.question)) + warn(bad) + '<div class="acts">' + btn("Send question", "ask", { main: 1, id: m.id, off: locked || bad }) + other(m, locked) + "</div></section>";
@@ -177,11 +185,11 @@
   function issues(m) { return '<ul class="why bad">' + m.issues.filter(function (i) { return i !== "asks to change an order"; }).map(function (i) { return "<li>" + esc(i.charAt(0).toUpperCase() + i.slice(1)) + "</li>"; }).join("") + "</ul>"; }
   function risky(m) { return m.issues.some(function (i) { return /spoofed|payment details/.test(i); }); }
   function other(m, locked) {
-    return '<label class="other"><span class="sr">Close another way</span><select data-close="' + m.id + '" data-k="close"' + (locked ? " disabled" : "") + '><option value="">Close another way…</option><option value="handled">I dealt with it myself</option>' + (risky(m) ? "" : '<option value="accepted">Accept as it is</option>') + '<option value="not_for_us">Not for us</option>' + (risky(m) ? "" : '<option value="blocked">Phishing</option>') + "</select></label>";
+    return '<label class="other"><span class="sr">Close another way</span><select data-close="' + m.id + '" data-k="close"' + (locked ? " disabled" : "") + '><option value="">Close another way…</option>' + (K.closeError(m.id, "handled") ? "" : '<option value="handled">I dealt with it myself</option>') + (risky(m) || K.closeError(m.id, "accepted") ? "" : '<option value="accepted">Accept as it is</option>') + '<option value="not_for_us">Not for us</option>' + (risky(m) ? "" : '<option value="blocked">Phishing</option>') + "</select></label>";
   }
   function reviewBox(m, locked) {
     var r = risky(m);
-    return '<section class="do"><h2>' + (r ? "Don't trust this one yet" : "Needs a decision") + "</h2>" + (r ? doubts(m) + '<p class="hint">Check by phone, on a number you already have.</p>' : issues(m)) + '<div class="acts">' + btn(r ? "It's phishing" : "I dealt with it", r ? "phish" : "handled", { main: 1, id: m.id, off: locked }) + other(m, locked) + "</div></section>";
+    return '<section class="do"><h2>' + (r ? "Don't trust this one yet" : "Needs a decision") + "</h2>" + vouched(m) + (r ? doubts(m) + '<p class="hint">Check by phone, on a number you already have.</p>' : issues(m)) + '<div class="acts">' + btn(r ? "It's phishing" : "I dealt with it", r ? "phish" : "handled", { main: 1, id: m.id, off: locked }) + other(m, locked) + "</div></section>";
   }
   function replyBox(m, locked) {
     var d = m.draft, lead = d.approver === "lead" && !K.isLead(), bad = problem(m), rec = m.record && m.record.row;
@@ -241,7 +249,7 @@
       '<h2>What happened</h2><ol class="line">' + ev.map(function (e) {
         var iso = new Date(e.at).toISOString(), time = "<time>" + C.day(iso) + ", " + hhmm(iso) + "</time>";
         if (!e.m) return "<li>" + time + "<div><b>" + esc(e.t) + "</b><p>" + esc(e.d || "") + "</p></div></li>";
-        return "<li>" + time + '<div><a href="#mail/' + e.m.id + '">' + esc(e.m.subject) + "</a><p>" + esc(name(e.m.from)) + ": " + esc(e.m.summary || e.m.flags[0] || "") + '</p><p class="' + (K.isOpen(e.m) ? "strong" : "meta") + '">' + (e.apart ? "Kept apart: " + (e.m.route === "quarantine" || risky(e.m) ? "sender not proven" : "from another customer") : esc(need(e.m))) + "</p></div></li>";
+        return "<li>" + time + '<div><a href="#mail/' + e.m.id + '">' + esc(e.m.subject) + "</a><p>" + esc(name(e.m.from)) + ": " + esc(e.m.summary || e.m.flags[0] || "") + '</p><p class="' + (K.isOpen(e.m) ? "strong" : "meta") + '">' + (e.apart ? "Kept apart: " + (e.m.route === "quarantine" || risky(e.m) ? "sender not proven" : e.m.released && !e.m.released.confirmed ? "sender not confirmed" : "from another customer") : esc(need(e.m))) + "</p></div></li>";
       }).join("") + "</ol>";
   }
 
@@ -378,6 +386,7 @@
     take: function (id) { K.take(id); render(); }, drop: function (id) { K.drop(id); render(); },
     "to-lead": function (id) { K.hand(id, "tom"); say("Handed to " + K.person("tom")); render(); },
     settle: function (id) { K.settle(id, V.choice[id], typed(S.mail[id], facts(S.mail[id])).trim()); delete V.text[id]; next(); },
+    confirm: function (id) { if (K.confirmSender(id, V.how, V.spoke[id])) { delete V.spoke[id]; delete V.text[id]; render(); reveal(); } },
     ask: function (id) { K.ask(id, typed(S.mail[id], facts(S.mail[id])).trim()); delete V.text[id]; next(); },
     approve: function (id) { K.approve([id], V.text); delete V.text[id]; next(); },
     discard: function (id) { K.discard(id); next(); },
@@ -401,6 +410,7 @@
   document.addEventListener("change", function (ev) {
     var t = ev.target, d = t.dataset || {};
     if (t.id === "as") { S.as = t.value; render(); return; }
+    if (t.id === "how") { V.how = t.value; return; }
     if (t.id === "slot") { location.hash = "#inbox/" + t.value; return; }
     if (d.hand && t.value) { K.hand(d.hand, t.value); render(); return; }
     if (d.close && t.value) { K.resolve(d.close, t.value, "Closed"); next(); return; }
@@ -416,8 +426,10 @@
       V.text[d.text] = t.value;
       var m = S.mail[d.text], why = problem(m), w = $("#warn"), b = document.querySelector(".do .btn.main"), h = K.holder(m);
       w.hidden = !why; w.textContent = why ? "This text " + why + "." : "";
-      if (b && b.dataset.act !== "to-lead") b.disabled = !!why || !!(h && h !== S.as);
+      if (b && b.dataset.act !== "to-lead" && b.dataset.act !== "confirm") b.disabled = !!why || !!(h && h !== S.as);
     }
+    if (d.text && unconfirmed(S.mail[d.text])) document.querySelector('.do [data-act="ask"]').disabled = !!problem(S.mail[d.text]);
+    if (d.spoke) { V.spoke[d.spoke] = t.value; document.querySelector('.do [data-act="confirm"]').disabled = !t.value.trim(); }
     if (t.id === "q") { V.q = t.value; render(); }
     if ("rname" in d) V.rule.name = t.value; else if (typing) V.rule.when[d.when] = d.when === "over" && t.value !== "" ? Number(t.value) : t.value;
     if (typing) {

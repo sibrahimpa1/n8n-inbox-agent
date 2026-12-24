@@ -70,6 +70,7 @@ pre{font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;ove
 .why li{padding-left:16px;position:relative}.why li::before{content:"";position:absolute;left:2px;top:8px;width:6px;height:6px;background:#8792a2}
 .why.bad li::before{background:var(--red)}
 .acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.confirm{display:grid;grid-template-columns:160px minmax(0,1fr);gap:12px;max-width:520px}.confirm label{display:grid;gap:4px}.confirm select,.confirm input{width:100%}
 .opts{border:0;padding:0;margin:0;display:grid;gap:0}legend{font-weight:600;padding:0 0 6px}
 .opt{display:grid;grid-template-columns:16px 1fr auto;gap:0 10px;align-items:center;padding:9px 12px;border:1px solid var(--line);margin-top:-1px;cursor:pointer}
 .opt.on{background:var(--pick)}.opt small{text-align:right;font-variant-numeric:tabular-nums}.opt.on small{color:#46536a}

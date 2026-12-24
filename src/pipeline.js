@@ -15,7 +15,7 @@
       (d.items || []).forEach(function (l) { if (state.stock[l.sku]) state.stock[l.sku].free -= l.qty; });  // enough was free, or it would not be here
     }
     if (d.request) state.requests.push(d.request);
-    if (d.route === "review" && d.type === "purchase_order" && d.record && d.record.key) state.waiting.push({ po: d.record.key, mail: msg.id, customer: d.record.row.customer });
+    if (!d.apart && d.route === "review" && d.type === "purchase_order" && d.record && d.record.key) state.waiting.push({ po: d.record.key, mail: msg.id, customer: d.record.row.customer });
   }
 
   function runInbox(emails, answers, world, opts) {

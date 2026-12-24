@@ -266,8 +266,10 @@ def make_app(svc=None):
             r = guard(svc.hand_over, who, mail, str(body.get("to", "")))
         elif action == "let-in":
             r = guard(svc.let_in, who, mail, expect=match(if_match))
+        elif action == "confirm-sender":
+            r = guard(svc.confirm_sender, who, mail, body.get("how"), text(body, "spoke_to"), expect=match(if_match))
         else:
-            raise HTTPException(404, "approve, discard, undo, resolve, ask, claim, unclaim, hand-over or let-in")
+            raise HTTPException(404, "approve, discard, undo, resolve, ask, claim, unclaim, hand-over, let-in or confirm-sender")
         svc.jobs.run_due()
         return r
 

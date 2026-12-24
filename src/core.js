@@ -248,6 +248,7 @@ function settle(plan, choice, msg, world) {
   if (after > world.settings.lead_approval_over && after > total0) why.push("over EUR " + world.settings.lead_approval_over);
   if (given > 0) why.push("below the price list");
   if (has("address")) why.push("new delivery address");
+  else if (msg.released && plan.ship_to) why.push("delivery address in a let-in email");
   if (has("customer")) why.push("new customer");
   if (plan.status === "Picking") why.push("already being picked");
   const late = plan.requested ? sent.filter((p) => p.on && p.on > plan.requested).map((p) => p.on) : [];
@@ -272,6 +273,7 @@ function settle(plan, choice, msg, world) {
 // When all that is missing is something only the customer knows, the way out is a question.
 function question(msg, f, issues) {
   const all = issues.join("; "), g = greeting(msg);
+  if (issues.indexOf(NOT_CONFIRMED) >= 0) return g + " we couldn't confirm that this email came from you, so we haven't acted on it. Please call us on the number you already have for us.";
   if (/could not be read/.test(all)) return g + " we couldn't open the attachment. Could you send it again as a PDF, or paste the order into the email?";
   if (/no valid PO number/.test(all) && f.lines && f.lines.length) return g + " thanks for your order. Which PO number should we book it under?";
   if (/is not in the Orders sheet/.test(all)) return g + " we can't find " + f.po_number + ". Could you check the number?";
@@ -383,6 +385,18 @@ function checkReply(text, facts) {
 function approver(amount, world) { return amount != null && amount > world.settings.lead_approval_over ? "lead" : "agent"; }
 
 // The model's reading of the email -> what the workflow does.
+// An email the lead let in is read and can be answered, but it moves no order, bill or bank detail until somebody has
+// spoken to the sender outside email. Even then it stays a change of its own: no other email joins it, and it joins none.
+const NOT_CONFIRMED = "sender not confirmed outside email";
+const CHANNELS = { phone: "by phone, on a number we already had", in_person: "in person" };
+function confirmed(msg) { return !!(msg.released && msg.released.confirmed); }
+// Why a let-in email can't be closed this way: { need: "confirm" | "lead", text }, or null.
+function closeError(m, outcome, lead) {
+  if (!m.released || (outcome !== "accepted" && !(outcome === "handled" && m.type === "payment_change"))) return null;
+  if (!confirmed(m)) return { need: "confirm", text: "confirm the sender by phone or in person first" };
+  return m.type === "payment_change" && !lead ? { need: "lead", text: "a bank change from a let-in email is closed by the operations lead" } : null;
+}
+
 function decide(msg, screen, model, ctx, world) {
   const s = world.settings;
   const out = { id: msg.id, route: "review", issues: [], flags: [], actions: [], draft: null };
@@ -390,13 +404,16 @@ function decide(msg, screen, model, ctx, world) {
   if (screen.flag === "lookalike") { out.flags.push(screen.reason); out.issues.push("possible spoofed sender"); }
   const doubts = ((screen.trust && screen.trust.reasons) || []).filter((r) => r.level === "check" && r.id !== "lookalike" && !msg.released);
   if (doubts.length) { doubts.forEach((r) => out.flags.push(r.text)); if (out.issues.indexOf("possible spoofed sender") < 0) out.issues.push("possible spoofed sender"); }
-  if (msg.released) out.flags.push("let in by " + msg.released.by);
+  if (msg.released) { out.apart = true; out.flags.push("let in by " + msg.released.by); }
+  if (confirmed(msg)) out.flags.push("sender confirmed " + CHANNELS[msg.released.confirmed.how] + ": " + msg.released.confirmed.spoke_to);
   if (!model || model.error) { out.route = "error"; out.issues.push(model ? model.error : "no model result"); return out; }
   out.type = model.type; out.confidence = model.confidence; out.summary = model.summary;
   if (typeof model.confidence !== "number" || !(model.confidence >= s.confidence_threshold)) { out.issues.push("model unsure (" + model.confidence + ")"); }
   const f = model.fields || {}, customer = own(world.customers, msg.domain);
   const isSystem = /^(no-?reply|mailer-daemon|notifications?)$/.test(msg.local);
   const safe = !out.issues.some((i) => /spoofed/.test(i));
+  const proven = !msg.released || confirmed(msg);
+  if (!proven && ["purchase_order", "order_change", "invoice", "payment_change"].indexOf(model.type) >= 0) out.issues.push(NOT_CONFIRMED);
   let facts = [], amount = null;
   if (Array.isArray(f.lines)) out.items = f.lines.map((l) => ({ sku: String(l.sku), qty: l.qty }));
 
@@ -415,10 +432,11 @@ function decide(msg, screen, model, ctx, world) {
     if (prior && prior.customer && customer && prior.customer !== customer.name) out.issues.push(f.po_number + " belongs to another customer");
     const listed = (f.lines || []).map((l) => ({ sku: l.sku, qty: l.qty, unit_price: l.unit_price != null ? l.unit_price : (own(world.products, l.sku) || { price: 0 }).price }));
     if (prior && prior.items && !sameLines(parseItems(prior.items), listed)) out.issues.push("differs from " + f.po_number + " as logged");
+    if (msg.released && proven && f.ship_to) out.issues.push("delivery address to check: " + f.ship_to);
     amount = total;
-    out.record = { sheet: "Orders", key: f.po_number, row: { po: f.po_number, customer: customer ? customer.name : msg.domain, total: total, lines: (f.lines || []).length, requested: f.requested_date || "", status: (prior && prior.status) || "New", source: msg.message_id, items: formatItems(listed), ship_to: f.ship_to || (prior && prior.ship_to) || "" } };
+    if (proven) out.record = { sheet: "Orders", key: f.po_number, row: { po: f.po_number, customer: customer ? customer.name : msg.domain, total: total, lines: (f.lines || []).length, requested: f.requested_date || "", status: (prior && prior.status) || "New", source: msg.message_id, items: formatItems(listed), ship_to: f.ship_to || (prior && prior.ship_to) || "" } };
     const broken = /unknown product|bad quantity|not a number|no order lines|no valid PO|another customer|could not be read/;
-    if (safe && !out.issues.some((i) => broken.test(i))) {
+    if (safe && proven && !out.issues.some((i) => broken.test(i))) {
       const plan = planOrder({ po: f.po_number, lines: f.lines, full: true, ship_to: f.ship_to, requested_date: f.requested_date, total: f.total }, prior, customer, world);
       if (!dup) plan.conflicts.filter((c) => c.id === "stock").forEach((c) => out.issues.push(c.text));
       if (out.issues.length) out.plan = plan;
@@ -437,14 +455,14 @@ function decide(msg, screen, model, ctx, world) {
       const wrong = validateLines(lines.filter((l) => l.qty !== 0), world, false).filter((i) => i !== "no order lines found");
       lines.forEach((l) => { if (l.qty === 0 && !own(world.products, l.sku)) wrong.push("unknown product " + l.sku); });
       out.issues = out.issues.concat(wrong);
-      if (!wrong.length && safe) {
+      if (!wrong.length && safe && proven) {
         // Earlier requests for the same order that nobody has settled yet still count; the later email wins where both speak.
-        const open = (ctx.requests || []).filter((r) => r.po === f.po_number && r.mail !== msg.id && r.at < msg.received).sort((a, b) => (a.at < b.at ? -1 : 1));
+        const open = msg.released ? [] : (ctx.requests || []).filter((r) => r.po === f.po_number && r.mail !== msg.id && r.at < msg.received).sort((a, b) => (a.at < b.at ? -1 : 1));
         const req = open.concat([{ lines: lines, ship_to: f.ship_to, requested_date: f.requested_date, cancel: f.cancel }]).reduce((a, r) => ({
           po: f.po_number, cancel: !!r.cancel, ship_to: r.ship_to || a.ship_to, requested_date: r.requested_date || a.requested_date,
           lines: a.lines.filter((x) => !(r.lines || []).some((y) => y.sku === x.sku)).concat(r.lines || []) }), { lines: [] });
         out.plan = planOrder(req, o, customer, world);
-        out.request = { po: f.po_number, mail: msg.id, at: msg.received, lines: lines, ship_to: f.ship_to || null, requested_date: f.requested_date || null, cancel: !!f.cancel };
+        if (!msg.released) out.request = { po: f.po_number, mail: msg.id, at: msg.received, lines: lines, ship_to: f.ship_to || null, requested_date: f.requested_date || null, cancel: !!f.cancel };
         out.includes = open.map((r) => r.mail);
         amount = settle(out.plan, null, msg, world).after;
       }
@@ -470,7 +488,7 @@ function decide(msg, screen, model, ctx, world) {
     out.route = "status";
     out.lookup = o || null;
     const waits = o ? null : (ctx.waiting || []).find((r) => r.po === f.po_number && r.customer === (customer && customer.name));
-    if (waits) { out.route = "review"; out.waits_on = waits.mail; out.issues.push(f.po_number + " is still waiting for a decision"); }
+    if (waits) { out.route = "review"; if (!msg.released) out.waits_on = waits.mail; out.issues.push(f.po_number + " is still waiting for a decision"); }
     else if (!o) { out.route = "review"; out.issues.push((f.po_number || "the order") + " is not in the Orders sheet"); }
     else if (!customer || (o.customer && o.customer !== customer.name)) { out.route = "review"; out.lookup = null; out.issues.push(f.po_number + " is another customer's order; nothing was shared"); }
     else facts = [o.po, o.status, o.shipped || "", o.carrier || "", o.tracking || ""];
@@ -478,7 +496,7 @@ function decide(msg, screen, model, ctx, world) {
     out.route = "accounts";
     if (!f.invoice_number) out.issues.push("no invoice number");
     if (world.suppliers.indexOf(msg.domain) < 0) out.issues.push("sender is not a known supplier");
-    out.record = { sheet: "AP inbox", key: f.invoice_number, row: { invoice: f.invoice_number, supplier: msg.domain, amount: f.amount, due: f.due } };
+    if (proven) out.record = { sheet: "AP inbox", key: f.invoice_number, row: { invoice: f.invoice_number, supplier: msg.domain, amount: f.amount, due: f.due } };
   } else if (model.type === "payment_change") {
     out.route = "review"; out.issues.push("asks to change payment details; verify by phone with a known contact");
   } else {
@@ -536,6 +554,6 @@ function template(out, msg, f, world) {
   return g + " thanks for your email.";
 }
 
-const api = { trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
+const api = { NOT_CONFIRMED, CHANNELS, closeError, trust, testRule, parseLater, day, planOrder, settle, parseItems, formatItems, ruleErrors, headerMap, TYPES, clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (typeof window !== "undefined") window.InboxCore = api;

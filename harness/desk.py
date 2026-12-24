@@ -13,6 +13,7 @@ import re
 from .inbox import core, iso_z
 from .platform.store import Conflict
 
+CHANNELS = ("phone", "in_person")  # outside email: an answer to the email proves nothing about who wrote it
 DOMAIN = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
 
 
@@ -70,8 +71,8 @@ class Desk:
     def _context(self, mid=None):
         requests, waiting = [], []
         for r in self.s.list("mail", status="review", limit=100000):
-            if r["id"] == mid or r.get("resolved"):
-                continue
+            if r["id"] == mid or r.get("resolved") or self._email(r["id"]).get("released"):
+                continue  # a let-in email is settled on its own, never as part of another one
             if r.get("request"):
                 requests.append(r["request"])
             elif r["type"] == "purchase_order" and (r.get("record") or {}).get("key"):
@@ -209,7 +210,7 @@ class Desk:
             mails.append({"id": r["id"], "message_id": r["message_id"], "from": r["from"], "domain": r["domain"], "subject": r["subject"], "text": r["text"],
                           "received": r["received"], "headers": e["headers"], "attachments": e["attachments"], "type": r["type"],
                           "fields": (r.get("reading") or {}).get("fields"), "route": r["route"], "held": r["route"] == "quarantine",
-                          "spoof": "possible spoofed sender" in r["issues"], "done": r["_status"] not in ("awaiting", "review", "error", "quarantine", "not_sent")})
+                          "spoof": "possible spoofed sender" in r["issues"], "unconfirmed": bool(e.get("released")) and not e["released"].get("confirmed"), "done": r["_status"] not in ("awaiting", "review", "error", "quarantine", "not_sent")})
         return core("cases", mails=mails, orders=self._orders(), world=self._world())["cases"]
 
     def case(self, who, cid):
@@ -347,6 +348,29 @@ class Desk:
             self.jobs.enqueue("mail.process", {"mail": mid}, key=f"mail:released:{mid}:{r['_version']}", max_attempts=self.s.setting("max_attempts"))
             self.audit.record(who, "quarantine.released", f"mail:{mid}", {"why_held": r["flags"], "files_kept_out": [a["name"] for a in e["attachments"]]}, role=self._role(who))
         return {"mail": mid}
+
+    def confirm_sender(self, who, mid, how, spoke_to, expect=None):
+        """Somebody spoke to the sender of a let-in email outside email. Who, how and when stay with the email and in the audit log."""
+        self._need(who, "review.resolve", f"mail:{mid}")
+        self._free(who, mid)
+        if how not in CHANNELS:
+            raise ValueError(f"how is one of {list(CHANNELS)}: a reply to the email doesn't count")
+        spoke_to = " ".join(str(spoke_to or "").split())[:80]
+        if not spoke_to:
+            raise ValueError("say who you spoke to")
+        with self.s.tx():
+            r, e = self._expect_mail(mid, expect), self._email(mid)
+            if r["_status"] != "review" or not e.get("released"):
+                raise Conflict(f"{mid} is not a let-in email waiting for a decision")
+            if e["released"].get("confirmed"):
+                raise Conflict(f"the sender of {mid} is already confirmed")
+            seen = {"by": self.roles.user(who)["name"], "how": how, "spoke_to": spoke_to, "at": iso_z(self.s.clock())}
+            e["released"] = dict(e["released"], confirmed=seen)
+            self.s.put("emails", mid, e, status="received")
+            self._put_mail(r, status="retrying")
+            self.jobs.enqueue("mail.process", {"mail": mid}, key=f"mail:confirmed:{mid}:{r['_version']}", max_attempts=self.s.setting("max_attempts"))
+            self.audit.record(who, "sender.confirmed", f"mail:{mid}", {"how": how, "spoke_to": spoke_to}, role=self._role(who))
+        return {"mail": mid, "confirmed": seen}
 
     def block_domain(self, who, domain):
         self._need(who, "quarantine.release", f"domain:{domain}")

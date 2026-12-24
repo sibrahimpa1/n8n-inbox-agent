@@ -181,7 +181,9 @@ class InboxDesk:
         check_email(email)
         mid = email.get("id") or "M-" + hashlib.sha256(email["message_id"].encode()).hexdigest()[:20].upper()
         email = dict(email, id=mid, received=as_utc(email["received"]) if email.get("received") else iso_z(self.s.clock()),
-                     headers=email.get("headers") or {}, text=email.get("text") or "", attachments=email.get("attachments") or [])
+                     headers=email.get("headers") or {}, text=email.get("text") or "",
+                     attachments=[{k: v for k, v in a.items() if k != "dropped"} for a in email.get("attachments") or []])
+        email.pop("released", None)  # only the lead lets mail in, never the mail itself
         email = core("clean", email=email)["email"]  # card and account numbers go before the database sees the text
         with self.s.tx():  # stored, queued and audited together, so a crash can't leave mail nobody will read
             if self.s.get("emails", mid):
@@ -273,7 +275,7 @@ class InboxDesk:
                "type": d.get("type"), "confidence": d.get("confidence"), "summary": d.get("summary"), "route": d["route"],
                "issues": d.get("issues", []), "flags": d.get("flags", []), "record": d.get("record"), "lookup": d.get("lookup"),
                **{k: d.get(k) for k in ("reading", "trust", "plan", "request", "includes", "question", "waits_on", "items", "amount", "assign", "first", "lead", "approver", "rules", "trial")},
-               "duplicate": bool(d.get("duplicate")), "processed_at": now, "resolved": None, "approvals": 0}
+               "released": e.get("released"), "duplicate": bool(d.get("duplicate")), "processed_at": now, "resolved": None, "approvals": 0}
         if d.get("draft"):
             rec["draft"] = dict(d["draft"], created_at=now, facts=[d["draft"]["text"]], original=d["draft"]["text"], warning=None)
         else:
@@ -513,6 +515,11 @@ class InboxDesk:
             raise ValueError("a held email is kept out here; to work on it, let it in first")
         if outcome == "accepted" and any(i.startswith(SECURITY) for i in r["issues"]):
             raise ValueError("a possible spoof or a payment-detail change can't be accepted; block it or handle it by phone")
+        why = core("close", mail={"type": r["type"], "released": r.get("released")}, outcome=outcome, lead=self.roles.can(who, "draft.approve_lead"))["why"]
+        if why and why["need"] == "lead":
+            self._deny(who, "draft.approve_lead", f"mail:{mid}", why["text"])
+        if why:
+            raise ValueError(why["text"])
         note = str(note or "")[:1000]
         r["resolved"] = {"by": who, "outcome": outcome, "note": note, "at": self.s.clock()}
         with self.s.tx():

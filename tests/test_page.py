@@ -71,6 +71,50 @@ def test_held_mail_let_in_still_waits_for_a_person(mid):
     assert status in ("review", "awaiting") and status == real["status"]
 
 
+def test_the_page_keeps_a_let_in_forgery_apart_like_the_service():
+    look = "(i => (p => p && [p.s.text, p.s.after, p.s.approver, p.s.row && p.s.row.ship_to, p.includes])(K.settling(i)))"
+    js = f"""(() => {{ const look = {look}, out = {{}}, m = K.S.mail; K.S.as = 'tom';
+      out.before = look('W-12'); K.letIn('W-04');
+      out.open = [look('W-12'), look('W-04'), m['W-04'].route, m['W-04'].issues, m['W-04'].question];
+      out.apart = K.cases().find(c => c.id === 'PO-2026-1201').strangers;
+      K.resolve('W-04', 'accepted', 'x'); out.accepted = m['W-04'].status;
+      out.refused = [K.confirmSender('W-04', 'email', 'Hana'), K.confirmSender('W-04', 'phone', '  '), K.confirmSender('W-12', 'phone', 'Hana')];
+      K.S.as = 'mia'; out.took = K.confirmSender('W-04', 'phone', 'Hana Petrov'); out.seen = K.email('W-04').released.confirmed; out.log = K.S.log[0].action;
+      out.after = [look('W-12'), look('W-04'), m['W-04'].approver]; K.undo(); out.undone = K.email('W-04').released.confirmed || null; return out; }})()"""
+    page = in_page(js)
+
+    def real(svc, mid):
+        p = svc.settle_preview("tom", mid)
+        s = p["settlement"]
+        return [s["text"], s["after"], s["approver"], s["row"]["ship_to"], p["includes"]]
+    svc = demo_wednesday(apply=False)
+    assert page["before"] == real(svc, "W-12")
+    svc.let_in("tom", "W-04")
+    svc.jobs.run_due()
+    r = svc._mail("W-04")
+    assert page["open"] == [real(svc, "W-12"), None, r["route"], r["issues"], r["question"]] and page["open"][0] == page["before"]
+    assert "W-04" in page["apart"] and page["accepted"] == "review" and page["refused"] == [False] * 3
+    svc.confirm_sender("mia", "W-04", "phone", "Hana Petrov")
+    svc.jobs.run_due()
+    assert page["took"] and page["log"] == "sender.confirmed" and page["undone"] is None
+    assert {k: v for k, v in page["seen"].items() if k != "at"} == {"by": "Mia Kova\u010d", "how": "phone", "spoke_to": "Hana Petrov"} and page["seen"]["at"]
+    assert page["after"] == [real(svc, "W-12"), real(svc, "W-04"), "lead"]
+    assert page["after"][0] == page["before"] and page["after"][1][3:] == ["Unit 9 Dock Road", []]
+
+
+@pytest.mark.parametrize("hash_,shows", [("#mail/__proto__", "No such email"), ("#mail/constructor", "No such email"), ("#mail/%E0%A4%A", "No such email"),
+                                         ("#admin/__proto__", "<h1>Settings</h1>"), ("#__proto__", 'id="subject"'), ("#mail/W-12", "PO-2026-1201")])
+def test_any_address_draws_a_page(hash_, shows):
+    """The whole page, drawing code included, against a document that only remembers what was written into it."""
+    stub = """var app = { innerHTML: "" }, location = { hash: HASH }, history = { replaceState() {} }, innerWidth = 1400;
+      function setInterval() {} function clearTimeout() {} function setTimeout() {} function addEventListener() {} function scrollTo() {}
+      var document = { activeElement: null, title: "", addEventListener() {}, querySelectorAll() { return []; }, querySelector(s) { return s === "#app" ? app : null; } };"""
+    run = "const c = {Date}; c.window = c; const v = require('vm'); v.createContext(c); process.stdout.write(v.runInContext(require('fs').readFileSync(0, 'utf8'), c))"
+    out = subprocess.run(["node", "-e", run], input=stub.replace("HASH", json.dumps(hash_)) + "\n".join(SCRIPTS) + "\n;app.innerHTML", capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-1500:]
+    assert shows in out.stdout
+
+
 def test_undo_puts_everything_back():
     js = """(() => { const snap = () => JSON.stringify([K.S.mail, K.S.orders, K.S.stock]), a = snap();
       K.settle('W-12', {}, K.settling('W-12').s.text); const b = snap(); K.undo(); return [a !== b, a === snap()]; })()"""
