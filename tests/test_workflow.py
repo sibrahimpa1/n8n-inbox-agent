@@ -77,7 +77,7 @@ def test_sheet_failing_every_retry_goes_to_error_queue():
 
 
 def test_model_blip_is_retried():
-    rec = load("recorded.json")
+    rec = load("model_replies.json")
     rec["E-24"] = copy.deepcopy(rec["E-20"])
     rec["E-24"]["fields"]["po_number"] = "PO-2026-1206"
     rec["E-24"]["fields"]["lines"] = [{"sku": "GLV-NIT-L", "qty": 12, "unit_price": 14.50}, {"sku": "IMP-ALG-500", "qty": 2, "unit_price": 18.75}]
@@ -88,7 +88,7 @@ def test_model_blip_is_retried():
 
 
 def test_model_reply_that_is_not_json_is_an_error():
-    rec = load("recorded.json")
+    rec = load("model_replies.json")
     r = replay({}, recorded={**rec, "E-01": None})
     assert summary(r)["routes"]["E-01"] == "error"
 
@@ -121,19 +121,19 @@ def test_reply_checks(text, reason):
 
 def test_threshold_and_approval_settings():
     e = next(x for x in load("emails.json") if x["id"] == "E-10")
-    m = load("recorded.json")["E-10"]
+    m = load("model_replies.json")["E-10"]
     base = f"const msg = normalize({json.dumps(e)}); const m = {json.dumps(m)};"
     strict = js("(() => {" + base + " W.settings.confidence_threshold = 0.9; return decide(msg, {action:'continue'}, m, {orders: []}, W).route; })()")
     assert strict == "review"
     e6 = next(x for x in load("emails.json") if x["id"] == "E-06")
-    m6 = load("recorded.json")["E-06"]
+    m6 = load("model_replies.json")["E-06"]
     who = js("(() => { const msg = normalize(" + json.dumps(e6) + "); W.settings.lead_approval_over = 1000; return decide(msg, {action:'continue'}, " + json.dumps(m6) + ", {orders: []}, W).draft.approver; })()")
     assert who == "agent"
 
 
 def test_unknown_product_goes_to_review():
     e = next(x for x in load("emails.json") if x["id"] == "E-01")
-    m = load("recorded.json")["E-01"]
+    m = load("model_replies.json")["E-01"]
     m["fields"]["lines"][0]["sku"] = "GLV-NOPE"
     d = js("decide(normalize(" + json.dumps(e) + "), {action:'continue'}, " + json.dumps(m) + ", {orders: []}, W)")
     assert d["route"] == "review" and "unknown product GLV-NOPE" in d["issues"]

@@ -12,7 +12,7 @@ const {runInbox} = require(process.argv[1]);
 const i = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(runInbox(i.emails, i.recorded, i.world, {failures: i.failures})));
 """
-    inp = {"emails": load("emails.json"), "recorded": load("recorded.json"), "world": load("world.json"),
+    inp = {"emails": load("emails.json"), "recorded": load("model_replies.json"), "world": load("world.json"),
            "failures": {f"{k[0]}|{k[1]}": v for k, v in DEFAULT_FAILURES.items()}}
     res = subprocess.run(["node", "-e", script, str(ROOT / "src" / "pipeline.js")], input=json.dumps(inp),
                          capture_output=True, text=True, check=True)

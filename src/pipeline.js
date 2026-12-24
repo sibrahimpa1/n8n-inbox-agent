@@ -29,7 +29,7 @@
       path.push("Claude: read email", "Decide", "Route");
       var known = sheet.concat(pos.filter(function (p) { return !sheet.some(function (r) { return r.po === p.po; }); }));
       var d = C.decide(msg, screen, model, { orders: known }, world);
-      if (d.route === "orders" && !d.duplicate) pos.push({ po: d.record.key, status: "New" });
+      if (d.route === "orders" && !d.duplicate) pos.push({ po: d.record.key, status: "New", customer: d.record.row.customer, source: msg.message_id });
       var node = ROUTE_NODE[d.route];
       if (node) path.push(node);
       var fail = failures[node + "|" + msg.message_id] || 0;

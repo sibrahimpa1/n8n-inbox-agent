@@ -81,6 +81,7 @@ def invoice(p, seen=None):
             "date": p.get("date"), "due": p.get("due"), "total": total, "currency": p.get("currency", "EUR"), "lines": lines}
     checks = [check("known_vendor", v, (v or {}).get("name") or f"{p.get('sender_domain')} is not in the vendor file"),
               check("lines_add_up", abs(lines_sum - total) < 0.01, f"lines {lines_sum:.2f}, total {total:.2f}"),
+              check("amounts_positive", total > 0 and all(l["qty"] > 0 and l["unit_price"] >= 0 for l in lines), "amounts are above zero" if total > 0 else f"total {total:.2f}"),
               check("not_duplicate", num not in seen, f"{num} already posted" if num in seen else f"{num} is new"),
               check("due_after_date", (p.get("due") or "") >= (p.get("date") or ""), f"{p.get('date')} → {p.get('due')}"),
               check("bank_unchanged", not v or not p.get("iban_last4") or p["iban_last4"] == v["iban_last4"],

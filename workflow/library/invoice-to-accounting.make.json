@@ -67,6 +67,12 @@
    "mapper": {
     "url": "{{RUN_API_URL}}/api/validate/invoice-to-accounting",
     "method": "post",
+    "headers": [
+     {
+      "name": "X-API-Key",
+      "value": "{{MAILROOM_API_KEY}}"
+     }
+    ],
     "bodyType": "raw",
     "contentType": "application/json",
     "data": "{{toString(1.body)}}",

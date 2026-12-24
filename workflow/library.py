@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "workflow" / "library"
 API = "={{ $env.RUN_API_URL }}"
+API_KEY = {"id": "MAILROOM", "name": "Mailroom API key (X-API-Key)"}
 
 # app -> (n8n node type, n8n credential type, Make module prefix, Zapier app)
 APPS = {
@@ -22,7 +23,7 @@ APPS = {
     "schedule": ("n8n-nodes-base.scheduleTrigger", None, "builtin:BasicScheduler", "Schedule by Zapier"),
     "gmail": ("n8n-nodes-base.gmailTrigger", "gmailOAuth2", "google-email:TriggerWatchEmails", "Gmail"),
     "shopify": ("n8n-nodes-base.shopifyTrigger", "shopifyAccessTokenApi", "shopify:watchOrders", "Shopify"),
-    "rules": ("n8n-nodes-base.httpRequest", None, "http:ActionSendData", "Webhooks by Zapier"),
+    "rules": ("n8n-nodes-base.httpRequest", "httpHeaderAuth", "http:ActionSendData", "Webhooks by Zapier"),
     "claude": ("n8n-nodes-base.httpRequest", "httpHeaderAuth", "anthropic-claude:createAMessage", "Anthropic (Claude)"),
     "hubspot": ("n8n-nodes-base.hubspot", "hubspotAppToken", "hubspotcrm:createUpdateContact", "HubSpot"),
     "sheets": ("n8n-nodes-base.googleSheets", "googleSheetsOAuth2Api", "google-sheets:addRow", "Google Sheets"),
@@ -97,7 +98,8 @@ def to_n8n(flow):
         params = {"operation": s["op"]}
         n = {"id": f"{flow['id']}-{s['id']}", "name": s["label"], "type": ntype, "typeVersion": 1, "position": [x, y], "parameters": params}
         if s["app"] == "rules":
-            n["parameters"] = {"method": "POST", "url": f"{API}/api/validate/{s['op']}", "sendBody": True, "specifyBody": "json",
+            n["parameters"] = {"method": "POST", "url": f"{API}/api/validate/{s['op']}", "authentication": "genericCredentialType",
+                               "genericAuthType": "httpHeaderAuth", "sendBody": True, "specifyBody": "json",
                                "jsonBody": "={{ JSON.stringify($json) }}", "options": {"timeout": 15000}}
         elif s["app"] == "claude":
             n["parameters"] = {"method": "POST", "url": "https://api.anthropic.com/v1/messages", "authentication": "genericCredentialType",
@@ -108,7 +110,9 @@ def to_n8n(flow):
                 {"leftValue": "={{ $json.route }}", "rightValue": p, "operator": {"type": "string", "operation": "equals"}}]}, "outputKey": p}
                 for p in s["paths"]]}}
         if cred:
-            n["credentials"] = {cred: {"id": cred.upper(), "name": f"{s['app'].title()} (set in n8n)"}}
+            n["credentials"] = {cred: {"id": cred.upper(), "name": f"{s['app'].title()} (set in n8n)"} if s["app"] != "rules" else dict(API_KEY)}
+        if s["app"] == "sheets" and s["op"] != "rows.read":
+            params["options"] = {"cellFormat": "RAW"}  # text from outside never becomes a formula
         if s["app"] in EXTERNAL:
             n.update(retryOnFail=True, maxTries=3, waitBetweenTries=2000, onError="continueErrorOutput")
         nodes.append(n)
@@ -124,7 +128,8 @@ def to_n8n(flow):
                 conns[pn]["main"].append([])
             conns[pn]["main"][out].append({"node": s["label"], "type": "main", "index": 0})
     err = {"id": f"{flow['id']}-error-queue", "name": "Error queue", "type": "n8n-nodes-base.httpRequest", "typeVersion": 1,
-           "position": [max(xs.values()) + 260, 700], "parameters": {"method": "POST", "url": f"{API}/api/errors/{flow['id']}", "sendBody": True,
+           "position": [max(xs.values()) + 260, 700], "credentials": {"httpHeaderAuth": dict(API_KEY)}, "retryOnFail": True, "maxTries": 3, "waitBetweenTries": 2000,
+           "parameters": {"method": "POST", "url": f"{API}/api/errors/{flow['id']}", "authentication": "genericCredentialType", "genericAuthType": "httpHeaderAuth", "sendBody": True,
                                                                      "specifyBody": "json", "jsonBody": "={{ JSON.stringify({ node: $prevNode.name, error: $json.error, item: $json }) }}"}}
     nodes.append(err)
     for n in nodes:
@@ -145,7 +150,7 @@ def to_make(flow):
         m = {"id": i, "module": mod, "version": 1, "metadata": {"designer": {"x": 300 * i, "y": 0}, "label": s["label"]},
              "parameters": {}, "mapper": {}}
         if s["app"] == "rules":
-            m["mapper"] = {"url": "{{RUN_API_URL}}/api/validate/" + s["op"], "method": "post", "bodyType": "raw", "contentType": "application/json",
+            m["mapper"] = {"url": "{{RUN_API_URL}}/api/validate/" + s["op"], "method": "post", "headers": [{"name": "X-API-Key", "value": "{{MAILROOM_API_KEY}}"}], "bodyType": "raw", "contentType": "application/json",
                            "data": "{{toString(1.body)}}", "parseResponse": True}
         if s["app"] in EXTERNAL:
             m["parameters"]["__IMTCONN__"] = f"{s['app']}-connection"
@@ -165,7 +170,8 @@ def to_zapier(flow):
         app = APPS[s["app"]][3]
         st = {"step": i, "app": app, "action": s["label"], "operation": s["op"]}
         if s["app"] == "rules":
-            st.update(action="POST", url="{{RUN_API_URL}}/api/validate/" + s["op"], note="Webhooks by Zapier, POST, payload type JSON, pass every field")
+            st.update(action="POST", url="{{RUN_API_URL}}/api/validate/" + s["op"], headers={"X-API-Key": "{{MAILROOM_API_KEY}}"},
+                      note="Webhooks by Zapier, POST, payload type JSON, pass every field")
         if s["app"] == "branch":
             st.update(paths=s["paths"], note="Paths by Zapier, one path per route from the previous step")
         if s["app"] in EXTERNAL:

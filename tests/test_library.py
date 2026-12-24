@@ -86,7 +86,9 @@ def test_api():
 
     from harness.api import make_app
     c = TestClient(make_app(demo_run()))
-    assert c.get("/api/health").json()["audit"]["ok"]
+    assert c.get("/api/health").json() == {"ok": True}
+    assert c.get("/api/status").status_code == 401
+    assert c.get("/api/status", headers={"X-User": "ana"}).json()["audit"]["ok"]
     assert c.get("/api/flows/order-sync/n8n").json()["meta"]["templateId"] == "order-sync"
     v = c.post("/api/validate/lead-capture", json={"email": "x@mailinator.com", "consent": True}, headers={"X-User": "make"}).json()
     assert v["route"] == "reject"

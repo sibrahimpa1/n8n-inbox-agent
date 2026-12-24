@@ -37,16 +37,30 @@ function redact(text) {
   return { text: out, found: Array.from(new Set(found)) };
 }
 
-function normalize(email) {
+// The same email with card and account numbers taken out of the subject, the text and the attachments.
+// The service stores this version; the original is never written down.
+function clean(email) {
+  const found = new Set(email.redacted || []);
+  const strip = (t) => { const r = redact(t); r.found.forEach((f) => found.add(f)); return r.text; };
+  return Object.assign({}, email, {
+    subject: strip(email.subject), text: strip(email.text),
+    attachments: (email.attachments || []).map((a) => Object.assign({}, a, { name: strip(a.name), text: strip(a.text) })),
+    redacted: Array.from(found),
+  });
+}
+
+function normalize(raw) {
+  const email = clean(raw);
   const sender = domainOf(email.from);
-  const body = redact(email.text);
-  const att = (email.attachments || []).map((a) => ({ name: a.name, text: redact(a.text).text }));
   return {
-    id: email.id, message_id: email.message_id, subject: email.subject, received: email.received,
+    id: email.id, message_id: email.message_id, thread_id: email.thread_id || "", subject: email.subject, received: email.received,
     from: email.from, sender: sender.address, local: sender.local, domain: sender.domain,
-    headers: email.headers || {}, text: body.text, redacted: body.found, attachments: att,
+    headers: email.headers || {}, text: email.text, redacted: email.redacted, attachments: email.attachments,
   };
 }
+
+// Objects keyed by data from outside (a SKU, a domain) must not find "constructor" on the prototype.
+function own(map, key) { return map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined; }
 
 // Lookalike domains: same as a known one after undoing common swaps, but not identical.
 function skeleton(d) {
@@ -88,10 +102,11 @@ function fmt(n) { return money(n).toFixed(2); }
 function validateLines(lines, world, needPrice) {
   const issues = [];
   (lines || []).forEach((l) => {
-    const p = world.products[l.sku];
+    const p = own(world.products, l.sku);
     if (!p) { issues.push("unknown product " + l.sku); return; }
     if (!(Number.isInteger(l.qty) && l.qty > 0)) issues.push("bad quantity for " + l.sku);
-    if (needPrice && l.unit_price != null && money(l.unit_price) !== money(p.price))
+    if (l.unit_price != null && !Number.isFinite(l.unit_price)) issues.push("price of " + l.sku + " is not a number");
+    else if (needPrice && l.unit_price != null && money(l.unit_price) !== money(p.price))
       issues.push(l.sku + " at EUR " + fmt(l.unit_price) + " but the price list says EUR " + fmt(p.price));
   });
   if (!lines || !lines.length) issues.push("no order lines found");
@@ -100,7 +115,7 @@ function validateLines(lines, world, needPrice) {
 
 function priced(lines, world) {
   return lines.map((l) => {
-    const p = world.products[l.sku];
+    const p = own(world.products, l.sku);
     return { sku: l.sku, name: p ? p.name : l.sku, qty: l.qty, unit_price: p ? p.price : null, line_total: p ? money(p.price * l.qty) : null };
   });
 }
@@ -130,8 +145,8 @@ function decide(msg, screen, model, ctx, world) {
   if (screen.flag === "lookalike") { out.flags.push(screen.reason); out.issues.push("possible spoofed sender"); }
   if (!model || model.error) { out.route = "error"; out.issues.push(model ? model.error : "no model result"); return out; }
   out.type = model.type; out.confidence = model.confidence; out.summary = model.summary;
-  if (model.confidence < s.confidence_threshold) { out.issues.push("model unsure (" + model.confidence + ")"); }
-  const f = model.fields || {}, customer = world.customers[msg.domain];
+  if (typeof model.confidence !== "number" || !(model.confidence >= s.confidence_threshold)) { out.issues.push("model unsure (" + model.confidence + ")"); }
+  const f = model.fields || {}, customer = own(world.customers, msg.domain);
   const isSystem = /^(no-?reply|mailer-daemon|notifications?)$/.test(msg.local);
   let facts = [], amount = null;
 
@@ -139,15 +154,19 @@ function decide(msg, screen, model, ctx, world) {
     if (!f.po_number || !PO_RE.test(f.po_number)) out.issues.push("no valid PO number");
     if (!customer) out.issues.push("sender is not a known customer");
     out.issues = out.issues.concat(validateLines(f.lines, world, true));
-    const sum = money((f.lines || []).reduce((t, l) => t + (l.unit_price || 0) * l.qty, 0));
+    // A line without a stated price is worth its list price, so an order that names no prices still has a value to approve.
+    const sum = money((f.lines || []).reduce((t, l) => t + (l.unit_price != null ? l.unit_price : (own(world.products, l.sku) || { price: 0 }).price) * l.qty, 0));
+    const total = f.total != null ? f.total : sum;
     if (f.total != null && money(f.total) !== sum) out.issues.push("PO total EUR " + fmt(f.total) + " does not match the lines (EUR " + fmt(sum) + ")");
-    const dup = f.po_number && ctx.orders.some((o) => o.po === f.po_number);
-    amount = f.total;
-    out.record = { sheet: "Orders", key: f.po_number, row: { po: f.po_number, customer: customer ? customer.name : msg.domain, total: f.total, lines: (f.lines || []).length, requested: f.requested_date || "", status: "New", source: msg.message_id } };
+    const prior = f.po_number ? ctx.orders.find((o) => o.po === f.po_number && o.source !== msg.message_id) : null;
+    const dup = !!prior;
+    if (prior && prior.customer && customer && prior.customer !== customer.name) out.issues.push(f.po_number + " belongs to another customer");
+    amount = total;
+    out.record = { sheet: "Orders", key: f.po_number, row: { po: f.po_number, customer: customer ? customer.name : msg.domain, total: total, lines: (f.lines || []).length, requested: f.requested_date || "", status: (prior && prior.status) || "New", source: msg.message_id } };
     if (!out.issues.length) {
       out.route = "orders";
       if (dup) { out.flags.push("PO already in the Orders sheet; row updated, no second confirmation"); out.duplicate = true; }
-      facts = [f.po_number, (f.lines || []).length, fmt(f.total), f.requested_date || "", f.ship_to || ""];
+      facts = [f.po_number, (f.lines || []).length, fmt(total), f.requested_date || "", f.ship_to || ""];
     }
   } else if (model.type === "quote_request") {
     out.issues = out.issues.concat(validateLines(f.lines, world, false));
@@ -169,13 +188,17 @@ function decide(msg, screen, model, ctx, world) {
     out.route = "status";
     out.lookup = o || null;
     if (!o) { out.route = "review"; out.issues.push(f.po_number + " is not in the Orders sheet"); }
+    else if (!customer || (o.customer && o.customer !== customer.name)) { out.route = "review"; out.lookup = null; out.issues.push(f.po_number + " is another customer's order; nothing was shared"); }
     else facts = [o.po, o.status, o.shipped || "", o.carrier || "", o.tracking || ""];
   } else if (model.type === "invoice") {
     out.route = "accounts";
+    if (!f.invoice_number) out.issues.push("no invoice number");
+    if (world.suppliers.indexOf(msg.domain) < 0) out.issues.push("sender is not a known supplier");
     out.record = { sheet: "AP inbox", key: f.invoice_number, row: { invoice: f.invoice_number, supplier: msg.domain, amount: f.amount, due: f.due } };
   } else if (model.type === "payment_change") {
     out.route = "review"; out.issues.push("asks to change payment details; verify by phone with a known contact");
   } else {
+    if (model.type !== "other") out.issues.push("the model answered with an unknown type");
     out.route = out.issues.length ? "review" : "done";
     if (!out.issues.length) out.flags.push("nothing to do");
   }
@@ -215,6 +238,6 @@ function template(out, msg, f, world) {
   return g + " thanks for your email.";
 }
 
-const api = { normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
+const api = { clean, normalize, redact, prescreen, lookalike, decide, checkReply, priced, template, domainOf };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (typeof window !== "undefined") window.InboxCore = api;

@@ -9,7 +9,7 @@ import pytest
 
 from harness.inbox import load, ts
 from harness.platform.auth import Forbidden
-from harness.platform.store import Conflict, Store
+from harness.platform.store import LATEST, Conflict, Store
 from harness.service import EVENTS, Service, demo_run, signed
 
 MAIL = {e["id"]: e for e in load("emails.json") + load("afternoon.json")["emails"]}
@@ -50,7 +50,7 @@ def test_migrations_upgrade_an_old_database(tmp_path):
     db.commit()
     db.close()
     s = Store(p)
-    assert s.schema_version() == 3
+    assert s.schema_version() == LATEST
     assert not s.x("SELECT name FROM sqlite_master WHERE name='schema_version'").fetchone()
     assert Store(p).migrate() == []  # nothing left to apply
 
@@ -309,7 +309,7 @@ def test_api_webhook_refuses_forged_mail(env):
 def test_demo_day_is_consistent():
     svc = demo_run()
     snap = svc.snapshot()
-    assert snap["audit_ok"]["ok"] and snap["schema_version"] == 3
+    assert snap["audit_ok"]["ok"] and snap["schema_version"] == LATEST
     states = {m["id"]: (m.get("draft") or {}).get("state") for m in snap["mail"]}
     assert states["E-09"] == "sent" and states["E-23"] == "awaiting approval"
     assert next(s for s in snap["suggestions"])["status"] == "applied"

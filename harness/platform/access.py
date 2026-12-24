@@ -2,8 +2,8 @@
 
 API keys are shown once, stored as a SHA-256 hash and can be revoked; each key acts as one user, so the
 same role checks apply to a script (n8n, Make, Zapier) as to a person. Rate limits are a token
-bucket per caller. Senders retry webhooks: an event is accepted once per id (the platform's delivery id when it
-sends one, otherwise a hash of the signed body), so a retry is recorded and ignored.
+bucket per caller. Senders retry webhooks: an event is accepted once per signed body, so a retry is recorded
+and ignored.
 Outgoing webhooks are signed with HMAC-SHA256 over "<timestamp>.<body>" so a receiver can check them."""
 import hashlib
 import hmac
@@ -46,10 +46,18 @@ class RateLimit:
     def __init__(self, clock, per_minute=120):
         self.clock, self.per_minute, self.buckets = clock, per_minute, {}
 
+    def peek(self, who):
+        """Seconds to wait, without using a token."""
+        tokens, at = self.buckets.get(who, (float(self.per_minute), self.clock()))
+        tokens = min(float(self.per_minute), tokens + max(0.0, self.clock() - at) * self.per_minute / 60.0)
+        return 0 if tokens >= 1 else round((1 - tokens) * 60.0 / self.per_minute, 1)
+
     def take(self, who):
         now = self.clock()
         tokens, at = self.buckets.get(who, (float(self.per_minute), now))
-        tokens = min(float(self.per_minute), tokens + (now - at) * self.per_minute / 60.0)
+        if len(self.buckets) > 5000:  # callers can be IP addresses: forget the ones that are full again
+            self.buckets = {k: v for k, v in self.buckets.items() if now - v[1] < 60}
+        tokens = min(float(self.per_minute), tokens + max(0.0, now - at) * self.per_minute / 60.0)  # a clock set back must not lock callers out
         if tokens < 1:
             self.buckets[who] = (tokens, now)
             return round((1 - tokens) * 60.0 / self.per_minute, 1)  # seconds to wait
@@ -62,12 +70,9 @@ def sign(secret, timestamp, body: bytes):
 
 
 def event_id(provider, headers, body: bytes):
-    """The platform's own delivery id when it sends one, otherwise a hash of the signed body."""
-    h = {k.lower(): v for k, v in headers.items()}
-    for k in ("x-goog-message-number", "x-n8n-execution-id", "x-event-id", "ce-id"):
-        if h.get(k):
-            return h[k]
-    return hashlib.sha256(provider.encode() + b":" + body).hexdigest()[:24]
+    """A hash of the signed body. Delivery-id headers are not covered by the signature, so anyone replaying a
+    captured call could change them; they are not trusted here."""
+    return hashlib.sha256(provider.encode() + b":" + body).hexdigest()[:32]
 
 
 class WebhookLog:

@@ -72,7 +72,7 @@ class World:
 
     def __init__(self, failures=None, recorded=None):
         w = load("world.json")
-        self.recorded = recorded if recorded is not None else load("recorded.json")
+        self.recorded = recorded if recorded is not None else load("model_replies.json")
         self.sheets = {"Orders": copy.deepcopy(w["orders_sheet"]), "AP inbox": [], "Review": [], "Errors": []}
         self.deals, self.tickets, self.drafts, self.labels, self.sent = [], [], [], [], []
         self.calls = []
@@ -175,7 +175,7 @@ class Run:
                 if t == "googleSheets":
                     sheet = w.sheets[p["sheetName"]["value"]]
                     row = {c: expr(v, i) for c, v in p["columns"]["value"].items()}
-                    if p["operation"] == "appendOrUpdate":
+                    if p["operation"] == "appendOrUpdate":  # like n8n: the matching row is updated
                         key = p["columns"]["matchingColumns"][0]
                         hit = next((r for r in sheet if r.get(key) == row[key]), None)
                         if hit:

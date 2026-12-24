@@ -32,7 +32,7 @@ NORMALIZE = """
 return $('Gmail Trigger').all().map((item) => {
   const j = item.json;
   const email = j.from && j.from.text ? {
-    id: j.id, message_id: j.messageId, from: j.from.text, subject: j.subject, received: j.date,
+    id: j.id, message_id: j.messageId, thread_id: j.threadId, from: j.from.text, subject: j.subject, received: j.date,
     text: j.text || '', headers: j.headers || {},
     attachments: (j.attachmentTexts || []),
   } : j;
@@ -70,8 +70,8 @@ return $input.all().map((item, i) => {
     catch (e) { model = { error: 'model reply was not valid JSON' }; }
   }
   const d = decide(msg, msg.screen, model, { orders }, WORLD);
-  if (d.route === 'orders' && !d.duplicate) state.pos.push({ po: d.record.key, status: 'New' });
-  return { json: Object.assign({ message_id: msg.message_id, sender: msg.sender, subject: msg.subject }, d) };
+  if (d.route === 'orders' && !d.duplicate) state.pos = state.pos.concat([{ po: d.record.key, status: 'New', customer: d.record.row.customer, source: msg.message_id }]).slice(-5000);
+  return { json: Object.assign({ message_id: msg.message_id, thread_id: msg.thread_id, sender: msg.sender, subject: msg.subject }, d) };
 });
 """
 
@@ -152,11 +152,12 @@ def build():
              credentials={"hubspotOAuth2Api": {"id": "HUBSPOT", "name": "HubSpot"}}),
         node("Helpdesk: create ticket", "n8n-nodes-base.httpRequest", [1780, 380],
              {"method": "POST", "url": "https://helpdesk.example/api/tickets", "sendBody": True, "specifyBody": "json",
-              "jsonBody": "={{ JSON.stringify($json.record.row) }}"}, 4.2, retryOnFail=True, maxTries=3, onError="continueErrorOutput"),
+              "jsonBody": "={{ JSON.stringify($json.record.row) }}", "sendHeaders": True,
+              "headerParameters": {"parameters": [{"name": "Idempotency-Key", "value": "={{ $json.message_id }}"}]}}, 4.2, retryOnFail=True, maxTries=3, onError="continueErrorOutput"),
         node("AP inbox: append", "n8n-nodes-base.googleSheets", [1780, 580],
-             {"operation": "append", "documentId": {"__rl": True, "mode": "id", "value": "ORDERS_SHEET_ID"},
+             {"operation": "appendOrUpdate", "documentId": {"__rl": True, "mode": "id", "value": "ORDERS_SHEET_ID"},
               "sheetName": {"__rl": True, "mode": "name", "value": "AP inbox"},
-              "columns": {"mappingMode": "defineBelow",
+              "columns": {"mappingMode": "defineBelow", "matchingColumns": ["invoice"],
                           "value": {c: "={{ $json.record.row." + c + " }}" for c in ("invoice", "supplier", "amount", "due")}}}, 4.5,
              credentials={"googleSheetsOAuth2Api": {"id": "SHEETS", "name": "Ops sheets"}}),
         node("Review queue: append", "n8n-nodes-base.googleSheets", [1780, 770],
@@ -175,9 +176,18 @@ def build():
         node("Has a draft?", "n8n-nodes-base.if", [2020, 190], cond("={{ $json.draft ? 'yes' : 'no' }}", "yes"), 2.2),
         node("Gmail: save draft", "n8n-nodes-base.gmail", [2240, 190],
              {"resource": "draft", "operation": "create", "subject": "={{ $json.draft.subject }}", "message": "={{ $json.draft.text }}",
-              "options": {"sendTo": "={{ $json.draft.to }}", "threadId": "={{ $json.message_id }}"}}, 2.1,
+              "options": {"sendTo": "={{ $json.draft.to }}", "threadId": "={{ $json.thread_id }}"}}, 2.1,
              credentials={"gmailOAuth2": {"id": "GMAIL", "name": "Shared inbox"}}),
     ]
+
+    for n in nodes:
+        if n["type"] == "n8n-nodes-base.googleSheets" and n["parameters"]["operation"] != "read":
+            n["parameters"]["options"] = {"cellFormat": "RAW"}  # a subject like =IMPORTXML(...) stays text in the sheet
+        if n["type"].split(".")[-1] in ("gmail", "googleSheets", "hubspot", "httpRequest"):
+            n.update(retryOnFail=True, maxTries=3)
+            n.setdefault("waitBetweenTries", 1500)
+        if n["name"] in ("AP inbox: append", "Gmail: save draft"):
+            n["onError"] = "continueErrorOutput"
 
     def to(*names):
         return [[{"node": n, "type": "main", "index": 0} for n in names]]
@@ -196,6 +206,8 @@ def build():
         "HubSpot: create deal": {"main": to("Has a draft?") + to("Error queue: append")},
         "Helpdesk: create ticket": {"main": to("Has a draft?") + to("Error queue: append")},
         "Has a draft?": {"main": to("Gmail: save draft") + [[]]},
+        "AP inbox: append": {"main": [[]] + to("Error queue: append")},
+        "Gmail: save draft": {"main": [[]] + to("Error queue: append")},
     }
     wf = {"name": "Shared inbox agent (orders@)", "nodes": nodes, "connections": conn, "active": False,
           "settings": {"executionOrder": "v1", "saveManualExecutions": True, "timezone": "Europe/Berlin"},

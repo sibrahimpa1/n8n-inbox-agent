@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
+import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -59,23 +61,66 @@ def ts(iso):
     return datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
 
 
-class Recorded(Mock):
-    """Claude with recorded outputs. An output with an error stands for an API that is down."""
+def iso_z(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def as_utc(when):
+    """Mail tools send 2026-11-24T07:42:00.000Z or an offset; everything here is kept as UTC to the second."""
+    d = datetime.fromisoformat(re.sub(r"\.\d+", "", when.strip()).replace("Z", "+00:00"))
+    return iso_z((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
+
+
+class Sample(Mock):
+    """Stands in for the model offline: each sample email has an answer written by hand in data/, not returned by a
+    model. An answer with an error stands for an API that is down."""
 
     def __init__(self, recorded):
-        super().__init__("Claude (recorded outputs)")
+        super().__init__("Language model (sample answers)")
         self.recorded = recorded
 
     def call(self, op, **kw):
         super().call(op, **kw)
-        if "email" not in kw:  # a library run's step: the replayed answer is in the run's payload
+        if "email" not in kw:  # a library run's step: the sample answer is in the run's payload
             return {"ok": True, "op": op}
         r = self.recorded.get(kw.get("email"))
         if r is None:
-            raise Permanent("no recorded model output for this email (offline demo)")
+            raise Permanent("no sample answer for this email (offline demo)")
         if r.get("error"):
             raise ConnectionError(r["error"])
         return copy.deepcopy(r)
+
+
+MAIL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+MAX_TEXT, MAX_FILES = 200_000, 20
+
+
+def check_email(email):
+    """The shape of an incoming email, before anything is stored. Raises ValueError."""
+    if not isinstance(email, dict):
+        raise ValueError("email is a JSON object")
+    for k in ("message_id", "from", "subject"):
+        if not isinstance(email.get(k), str) or not email[k].strip():
+            raise ValueError(f"email needs {k}")
+        if len(email[k]) > 2000:
+            raise ValueError(f"{k} is too long")
+    if email.get("id") is not None and not (isinstance(email["id"], str) and MAIL_ID.match(email["id"])):
+        raise ValueError("id is 1 to 64 letters, digits, dots, dashes or underscores")
+    if not isinstance(email.get("text") or "", str) or len(email.get("text") or "") > MAX_TEXT:
+        raise ValueError(f"text is a string of at most {MAX_TEXT} characters")
+    if not isinstance(email.get("headers") or {}, dict):
+        raise ValueError("headers is an object")
+    files = email.get("attachments") or []
+    if not isinstance(files, list) or len(files) > MAX_FILES:
+        raise ValueError(f"attachments is a list of at most {MAX_FILES}")
+    for f in files:
+        if not isinstance(f, dict) or not isinstance(f.get("name") or "", str) or not isinstance(f.get("text") or "", str) or len(f.get("text") or "") > MAX_TEXT:
+            raise ValueError("an attachment has a name and its text")
+    if email.get("received"):
+        try:
+            as_utc(email["received"])
+        except (AttributeError, OverflowError, TypeError, ValueError):
+            raise ValueError("received looks like 2026-11-24T07:42:00Z")
 
 
 def _guess_name(domain):
@@ -94,10 +139,10 @@ class InboxDesk:
         if not self.s.list("orders", limit=1):
             for row in w["orders_sheet"]:
                 self.s.put("orders", row["po"], row, status=row["status"])
-        rec = dict(load("recorded.json"))
+        rec = dict(load("model_replies.json"))
         rec.update(load("afternoon.json")["recorded"])
         self.adapters.setdefault("claude", None)
-        self.adapters["claude"] = Recorded(rec)
+        self.adapters["claude"] = Sample(rec)
 
         @self.jobs.handler("mail.process")
         def process(p, job):
@@ -130,18 +175,18 @@ class InboxDesk:
     # ---------- intake ----------
     def receive(self, who, email, via="api"):
         self._need(who, "mail.ingest", "inbox")
-        for k in ("message_id", "from", "subject"):
-            if not email.get(k):
-                raise ValueError(f"email needs {k}")
-        mid = email.get("id") or "M-" + hashlib.sha256(email["message_id"].encode()).hexdigest()[:6].upper()
-        email = dict(email, id=mid, received=email.get("received") or datetime.fromtimestamp(self.s.clock(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        check_email(email)
+        mid = email.get("id") or "M-" + hashlib.sha256(email["message_id"].encode()).hexdigest()[:20].upper()
+        email = dict(email, id=mid, received=as_utc(email["received"]) if email.get("received") else iso_z(self.s.clock()),
                      headers=email.get("headers") or {}, text=email.get("text") or "", attachments=email.get("attachments") or [])
-        if self.s.get("emails", mid):
-            self.audit.record(who, "mail.duplicate", f"mail:{mid}", {"via": via}, role=self._role(who))
-            return {"mail": mid, "duplicate": True}
-        self.s.put("emails", mid, email, status="received")
-        self.jobs.enqueue("mail.process", {"mail": mid}, key=f"mail:{email['message_id']}:{mid}", max_attempts=self.s.setting("max_attempts"))
-        self.audit.record(who, "mail.received", f"mail:{mid}", {"via": via, "subject": email["subject"]}, role=self._role(who))
+        email = core("clean", email=email)["email"]  # card and account numbers go before the database sees the text
+        with self.s.tx():  # stored, queued and audited together, so a crash can't leave mail nobody will read
+            if self.s.get("emails", mid):
+                self.audit.record(who, "mail.duplicate", f"mail:{mid}", {"via": via}, role=self._role(who))
+                return {"mail": mid, "duplicate": True}
+            self.s.put("emails", mid, email, status="received")
+            self.jobs.enqueue("mail.process", {"mail": mid}, key=f"mail:{email['message_id']}:{mid}", max_attempts=self.s.setting("max_attempts"))
+            self.audit.record(who, "mail.received", f"mail:{mid}", {"via": via, "subject": email["subject"]}, role=self._role(who))
         return {"mail": mid, "duplicate": False}
 
     def inbox_webhook(self, headers, body: bytes):
@@ -158,23 +203,31 @@ class InboxDesk:
             self.audit.record("n8n", "webhook.rejected", "source:inbox", {"why": "stale timestamp"}, role="Service")
             raise PermissionError("stale timestamp")
         want = sign(self.s.setting("inbox_secret"), h.get("x-mailroom-timestamp", ""), body)
-        if not __import__("hmac").compare_digest(want, h.get("x-mailroom-signature", "")):
+        if not hmac.compare_digest(want.encode(), h.get("x-mailroom-signature", "").encode()):
             self.hooks.log("inbox", None, "rejected", "bad signature")
             self.audit.record("n8n", "webhook.rejected", "source:inbox", {"why": "bad signature"}, role="Service")
             raise PermissionError("bad signature")
-        if not self.hooks.once("inbox", event_id("inbox", headers, body)):
-            self.audit.record("n8n", "webhook.duplicate", "source:inbox", {"handled": "once"}, role="Service")
-            return {"duplicate": True}
-        return self.receive("n8n", json.loads(body)["email"], via="webhook")
+        data = json.loads(body)
+        if not isinstance(data, dict) or "email" not in data:
+            raise ValueError("the body is {\"email\": {...}}")
+        with self.s.tx():  # an event counts as handled only if its email was stored, so a failed call can be sent again
+            if not self.hooks.once("inbox", event_id("inbox", headers, body)):
+                self.audit.record("n8n", "webhook.duplicate", "source:inbox", {"handled": "once"}, role="Service")
+                return {"duplicate": True}
+            return self.receive("n8n", data["email"], via="webhook")
 
     # ---------- processing ----------
     def _process(self, mid):
+        done = self.s.get("mail", mid)
+        if done is not None and done["_status"] not in ("error", "retrying"):
+            return {"route": done["route"], "already": True}  # the job ran twice: what people did since then stays
         e = {k: v for k, v in self.s.get("emails", mid).items() if not k.startswith("_")}
         world = self._world()
         seen = [r["id"] for r in self.s.list("seen", limit=100000) if r.get("mail") != mid]
         screen = core("screen", email=e, seen=seen, world=world)["screen"]
-        if not self.s.get("seen", e["message_id"]):
-            self.s.put("seen", e["message_id"], {"id": e["message_id"], "mail": mid}, status="seen")
+        with self.s.tx():
+            if not self.s.get("seen", e["message_id"]):
+                self.s.put("seen", e["message_id"], {"id": e["message_id"], "mail": mid}, status="seen")
         if screen["action"] != "continue":
             m = core("screen", email=e, seen=[], world=world)["msg"]
             route = "archived" if screen["action"] == "archive" else "skipped"
@@ -189,8 +242,6 @@ class InboxDesk:
         key, a = f"{mid}", self.adapters
         if d["route"] == "orders":
             a["sheets"].call("row.upsert", key=f"{key}:orders", sheet="Orders", po=d["record"]["key"])
-            if not d.get("duplicate"):
-                self.s.put("orders", d["record"]["key"], dict(d["record"]["row"], status="New"), status="New")
         elif d["route"] == "quotes":
             d["record"]["ref"] = a["hubspot"].call("deal.create", key=f"{key}:deal", amount=d["record"]["row"]["amount"])["ref"]
         elif d["route"] == "support":
@@ -214,10 +265,14 @@ class InboxDesk:
         else:
             rec["draft"] = None
         status = "awaiting" if rec["draft"] else rec["route"]
-        self.s.put("mail", e["id"], rec, status=status)
-        self.emit("mail.routed", {"mail": e["id"], "route": rec["route"], "subject": e["subject"]}, e["id"])
-        if rec["route"] == "review":
-            self.emit("review.needed", {"mail": e["id"], "issues": rec["issues"]}, e["id"])
+        with self.s.tx():  # the order row lands with the decision: a retry after a crash must not find its own order and call it a resend
+            if rec["route"] == "orders" and not rec["duplicate"]:
+                row = d["record"]["row"]
+                self.s.put("orders", d["record"]["key"], row, status=row["status"])
+            self.s.put("mail", e["id"], rec, status=status)
+            self.emit("mail.routed", {"mail": e["id"], "route": rec["route"], "subject": e["subject"]}, e["id"])
+            if rec["route"] == "review":
+                self.emit("review.needed", {"mail": e["id"], "issues": rec["issues"]}, e["id"])
         return {"route": rec["route"], "draft": bool(rec["draft"])}
 
     def _on_dead(self, job, error):
@@ -226,6 +281,22 @@ class InboxDesk:
             e = self.s.get("emails", mid)
             self._save_mail({k: v for k, v in e.items() if not k.startswith("_")}, {}, {"route": "error", "issues": [error], "flags": [], "draft": None})
             self.emit("error.parked", {"mail": mid, "job": job["id"], "error": error}, f"{mid}:{job['id']}")
+        if job["kind"] == "draft.send":  # an approved reply that never left must not look sent, or stay "approved" in silence
+            with self.s.tx():
+                r = self.s.get("mail", job["payload"]["mail"])
+                if r and r["draft"]["state"] == "approved" and r["approvals"] == job["payload"]["n"]:
+                    r["draft"].update(state="not sent", error=error)
+                    self._put_mail(r, status="not_sent")
+                    self.emit("error.parked", {"mail": r["id"], "job": job["id"], "error": error}, f"{r['id']}:{job['id']}")
+                    self._alert(f"notsent:{r['id']}:{job['id']}", self.s.setting("service_channel"), f"Reply to “{r['subject']}” was approved but could not be sent.")
+
+    def _send_retried(self, mid, who, what):
+        """The operator retries or gives up on a reply that could not be sent."""
+        r = self._mail(mid)
+        if r["draft"]["state"] != "not sent":
+            return
+        r["draft"].update({"state": "approved", "error": None} if what == "retry" else {"state": "awaiting approval", "send_job": None})
+        self._put_mail(r, status="approved" if what == "retry" else "awaiting")
 
     # ---------- reading ----------
     def _mail(self, mid):
@@ -295,8 +366,9 @@ class InboxDesk:
         r["draft"].update(text=text, by="person", edited_by=who, warning=why)
         if why and r["draft"]["approver"] != "lead":
             r["draft"]["approver"] = "lead"  # a number that isn't in the order data needs a second pair of eyes
-        v = self._put_mail(r)
-        self.audit.record(who, "draft.edited", f"mail:{mid}", {"warning": why, "approver": r["draft"]["approver"]}, role=self._role(who))
+        with self.s.tx():
+            v = self._put_mail(r)
+            self.audit.record(who, "draft.edited", f"mail:{mid}", {"warning": why, "approver": r["draft"]["approver"]}, role=self._role(who))
         return {"version": v, "warning": why, "approver": r["draft"]["approver"]}
 
     def approve(self, who, mid, expect=None, batch=None):
@@ -306,11 +378,12 @@ class InboxDesk:
         self._may_approve(who, r)
         r["approvals"] += 1
         undo = int(self.s.setting("undo_seconds"))
-        job = self.jobs.enqueue("draft.send", {"mail": mid, "n": r["approvals"]}, key=f"send:{mid}:{r['approvals']}", delay=undo)
-        r["draft"].update(state="approved", approved_by=who, approved_at=self.s.clock(), send_job=job["id"], undo_until=self.s.clock() + undo, batch=batch)
-        v = self._put_mail(r, status="approved")
-        self.audit.record(who, "draft.approved", f"mail:{mid}", {"approver": r["draft"]["approver"], "undo_seconds": undo, "batch": batch}, role=self._role(who))
-        self.emit("draft.approved", {"mail": mid, "by": who}, f"{mid}:{r['approvals']}")
+        with self.s.tx():  # two people approving at once: one version wins, and only one send is queued
+            job = self.jobs.enqueue("draft.send", {"mail": mid, "n": r["approvals"]}, key=f"send:{mid}:{r['approvals']}", delay=undo)
+            r["draft"].update(state="approved", approved_by=who, approved_at=self.s.clock(), send_job=job["id"], undo_until=self.s.clock() + undo, batch=batch)
+            v = self._put_mail(r, status="approved")
+            self.audit.record(who, "draft.approved", f"mail:{mid}", {"approver": r["draft"]["approver"], "undo_seconds": undo, "batch": batch}, role=self._role(who))
+            self.emit("draft.approved", {"mail": mid, "by": who}, f"{mid}:{r['approvals']}")
         return {"mail": mid, "version": v, "undo_until": r["draft"]["undo_until"]}
 
     def undo(self, who, mid):
@@ -321,13 +394,12 @@ class InboxDesk:
         if d.get("state") != "approved":
             raise Conflict(f"{mid} is not waiting to be sent")
         self._need(who, "draft.approve", f"mail:{mid}")
-        job = self.jobs.get(d["send_job"])
-        if job is None or job["status"] not in ("queued", "retry"):
-            raise Conflict(f"{mid} was already sent")
-        self.jobs.drop(job["id"], who)
-        d.update(state="awaiting approval", undone_by=who, send_job=None, undo_until=None)
-        v = self._put_mail(r, status="awaiting")
-        self.audit.record(who, "draft.undone", f"mail:{mid}", {}, role=self._role(who))
+        with self.s.tx():
+            if not self.jobs.cancel(d["send_job"], who):
+                raise Conflict(f"{mid} is already on its way out")
+            d.update(state="awaiting approval", undone_by=who, send_job=None, undo_until=None)
+            v = self._put_mail(r, status="awaiting")
+            self.audit.record(who, "draft.undone", f"mail:{mid}", {}, role=self._role(who))
         return {"mail": mid, "version": v}
 
     def discard(self, who, mid, expect=None):
@@ -336,8 +408,9 @@ class InboxDesk:
             raise Conflict(f"{mid} has no draft waiting for approval")
         self._may_approve(who, r)
         r["draft"]["state"] = "discarded"
-        v = self._put_mail(r, status="discarded")
-        self.audit.record(who, "draft.discarded", f"mail:{mid}", {}, role=self._role(who))
+        with self.s.tx():
+            v = self._put_mail(r, status="discarded")
+            self.audit.record(who, "draft.discarded", f"mail:{mid}", {}, role=self._role(who))
         return {"mail": mid, "version": v}
 
     def _send(self, mid, n):
@@ -346,9 +419,10 @@ class InboxDesk:
             raise Permanent("approval was undone")
         ref = self.adapters["gmail"].call("draft.send", key=f"{mid}:send:{n}", draft=r["draft"].get("ref"))["ref"]
         r["draft"].update(state="sent", sent_at=self.s.clock(), sent_ref=ref)
-        self._put_mail(r, status="sent")
-        self.audit.record("system", "draft.sent", f"mail:{mid}", {"approved_by": r["draft"]["approved_by"]}, role="Service")
-        self.emit("draft.sent", {"mail": mid, "to": r["draft"]["to"]}, f"{mid}:{n}")
+        with self.s.tx():
+            self._put_mail(r, status="sent")
+            self.audit.record("system", "draft.sent", f"mail:{mid}", {"approved_by": r["draft"]["approved_by"]}, role="Service")
+            self.emit("draft.sent", {"mail": mid, "to": r["draft"]["to"]}, f"{mid}:{n}")
         return {"sent": mid}
 
     # ---------- bulk approve with preview and undo ----------
@@ -370,18 +444,20 @@ class InboxDesk:
         token = hashlib.sha256(json.dumps([[o["id"], o["version"]] for o in ok]).encode()).hexdigest()[:16]
         return {"approve": ok, "skip": skip, "token": token}
 
-    def bulk_approve(self, who, token):
-        p = self.bulk_preview(who)
-        if p["token"] != token:
-            raise Conflict("the drafts changed since the preview; preview again")
-        n = len(self.s.list("batches", limit=100000)) + 1
-        bid = f"B-{n}"
-        done = [self.approve(who, o["id"], expect=o["version"], batch=bid)["mail"] for o in p["approve"]]
-        self.s.put("batches", bid, {"id": bid, "by": who, "mail": done, "skipped": p["skip"], "at": self.s.clock()}, status="approved")
-        self.audit.record(who, "drafts.bulk_approved", f"batch:{bid}", {"mail": done, "skipped": len(p["skip"])}, role=self._role(who))
+    def bulk_approve(self, who, token, ids=None):
+        with self.s.tx():  # the whole batch or none of it
+            p = self.bulk_preview(who, ids)
+            if not hmac.compare_digest(p["token"].encode(), str(token).encode()):
+                raise Conflict("the drafts changed since the preview; preview again")
+            n = len(self.s.list("batches", limit=100000)) + 1
+            bid = f"B-{n}"
+            done = [self.approve(who, o["id"], expect=o["version"], batch=bid)["mail"] for o in p["approve"]]
+            self.s.put("batches", bid, {"id": bid, "by": who, "mail": done, "skipped": p["skip"], "at": self.s.clock()}, status="approved")
+            self.audit.record(who, "drafts.bulk_approved", f"batch:{bid}", {"mail": done, "skipped": len(p["skip"])}, role=self._role(who))
         return {"batch": bid, "approved": done, "skipped": p["skip"], "undo_until": self.s.clock() + int(self.s.setting("undo_seconds"))}
 
     def undo_batch(self, who, bid):
+        self._need(who, "draft.approve", f"batch:{bid}")
         b = self.s.get("batches", bid)
         if b is None:
             raise KeyError(bid)
@@ -406,9 +482,11 @@ class InboxDesk:
             raise ValueError(f"outcome is one of {list(OUTCOMES)}")
         if outcome == "accepted" and any(i in SECURITY for i in r["issues"]):
             raise ValueError("a possible spoof or a payment-detail change can't be accepted; block it or handle it by phone")
+        note = str(note or "")[:1000]
         r["resolved"] = {"by": who, "outcome": outcome, "note": note, "at": self.s.clock()}
-        v = self._put_mail(r, status="resolved")
-        self.audit.record(who, "review.resolved", f"mail:{mid}", {"outcome": outcome, "note": note}, role=self._role(who))
+        with self.s.tx():
+            v = self._put_mail(r, status="resolved")
+            self.audit.record(who, "review.resolved", f"mail:{mid}", {"outcome": outcome, "note": note}, role=self._role(who))
         return {"mail": mid, "version": v, "suggestions": [s["id"] for s in self.suggestions(who) if s["status"] == "open"]}
 
     # ---------- suggestions learned from reviewers ----------

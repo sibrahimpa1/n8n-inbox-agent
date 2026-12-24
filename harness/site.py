@@ -40,14 +40,14 @@ def payload():
     wf = json.loads((ROOT / "workflow" / "inbox-agent.json").read_text())
     from .inbox import RETRY_E24
 
-    retry = dict(load("recorded.json")["E-20"])
+    retry = dict(load("model_replies.json")["E-20"])
     retry.update(RETRY_E24)
     ev = evals.run()
     sv = evals.run_service()
     ev["service"] = sv
     aft = load("afternoon.json")
     emails = sorted(load("emails.json") + aft["emails"], key=lambda e: (e["received"], e["id"]))
-    recorded = dict(load("recorded.json"), **aft["recorded"])
+    recorded = dict(load("model_replies.json"), **aft["recorded"])
     return {
         "world": load("world.json"), "emails": emails, "recorded": recorded, "morning": [e["id"] for e in load("emails.json")],
         "retry": {"E-24": retry},

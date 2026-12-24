@@ -1,4 +1,4 @@
-"""python -m harness demo | eval | build | site | service-demo | worker [--once]"""
+"""python -m harness demo | eval | build | site | service-demo | worker [--once] | key USER [LABEL]"""
 import json
 import sys
 
@@ -47,24 +47,52 @@ def service_demo():
     return 0 if snap["audit_ok"]["ok"] else 1
 
 
-def worker(once=False):
-    """Runs due jobs and the watches' schedule against RUNS_DB; --once for a single tick."""
+def key(argv):
+    """The first API key: whoever can run a command next to the database may create one. It is printed once."""
     import os
-    import time
+
+    from .platform.auth import Forbidden
+    from .platform.store import Store
+    from .service import Service
+
+    if not argv:
+        print("python -m harness key USER [LABEL], for example: key lena laptop")
+        return 2
+    svc = Service(Store(os.environ.get("RUNS_DB", "var/runs.db")))
+    try:
+        k = svc.keys.create(argv[0], " ".join(argv[1:]) or "command line", "command line")
+    except Forbidden:
+        print("unknown user; one of " + ", ".join(svc.roles.users))
+        return 1
+    svc.audit.record("system", "key.created", f"key:{k['id']}", {"user": argv[0], "from": "command line"}, role="Service")
+    print(k["key"])
+    return 0
+
+
+def worker(once=False):
+    """Runs due jobs and the watches' schedule against RUNS_DB; --once for a single tick. SIGTERM finishes the
+    job in hand and leaves the rest for the next start."""
+    import os
+    import signal
+    import threading
 
     from .platform import logs
     from .platform.store import Store
     from .service import Service
 
-    logs.setup()
+    logs.setup(stream=None if once else sys.stdout)
     svc = Service(Store(os.environ.get("RUNS_DB", "var/runs.db")))
-    while True:
+    stop = threading.Event()
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: stop.set())
+    while not stop.is_set():
         svc.schedule()
-        done = svc.jobs.run_due()
+        done = svc.jobs.run_due(stop=stop.is_set)
         if once:
             print(json.dumps({"ran": len(done), "jobs": svc.jobs.counts()}))
             return 0
-        time.sleep(float(os.environ.get("WORKER_INTERVAL", "15")))
+        stop.wait(float(os.environ.get("WORKER_INTERVAL", "15")))
+    return 0
 
 
 def main(argv):
@@ -88,6 +116,8 @@ def main(argv):
         return 0
     if cmd == "service-demo":
         return service_demo()
+    if cmd == "key":
+        return key(argv[1:])
     if cmd == "worker":
         return worker("--once" in argv)
     if cmd == "site":

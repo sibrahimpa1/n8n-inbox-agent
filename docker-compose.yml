@@ -1,17 +1,25 @@
 services:
   runs:
     build: .
-    ports: ["8000:8000"]
-    volumes: ["./var:/app/var"]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["data:/app/var"]
     env_file:
       - path: .env.example
       - path: .env
         required: false
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
   worker:
     build: .
     command: ["python", "-m", "harness", "worker"]
-    volumes: ["./var:/app/var"]
+    volumes: ["data:/app/var"]
     env_file:
       - path: .env.example
       - path: .env
         required: false
+    healthcheck: {disable: true}
+    stop_grace_period: 60s
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+volumes:
+  data:

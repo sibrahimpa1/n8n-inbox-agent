@@ -1,11 +1,13 @@
 // Runs src/core.js for the service, so the run API decides with the same code n8n runs.
-// stdin: {op: "screen", email, seen, world} | {op: "decide", email, model, orders, world} | {op: "check", text, facts}
+// stdin: {op: "clean", email} | {op: "screen", email, seen, world} | {op: "decide", email, model, orders, world} | {op: "check", text, facts}
 const fs = require("fs");
 const C = require("../src/core.js");
 const req = JSON.parse(fs.readFileSync(0, "utf8"));
 let out;
 try {
-  if (req.op === "screen") {
+  if (req.op === "clean") {
+    out = { email: C.clean(req.email) };
+  } else if (req.op === "screen") {
     const msg = C.normalize(req.email);
     out = { msg: msg, screen: C.prescreen(msg, req.seen || [], req.world) };
   } else if (req.op === "decide") {

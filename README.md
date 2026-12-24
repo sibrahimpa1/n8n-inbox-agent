@@ -42,8 +42,9 @@ Every export is checked before it ships: one trigger, every node reachable, ever
 `harness/service.py` and `harness/api.py` (FastAPI): `POST /api/validate/{flow}` for an HTTP step in any tool, `POST /api/runs/{flow}` to run the whole workflow, and the error queue with retry and drop. Runs are background jobs keyed by the trigger's idempotency key, outside calls are idempotent on run and step, people and the tools' service accounts have roles, and every action goes into a hash-chained audit log. Storage is SQLite (Postgres-ready); integrations sit behind adapters with mocks for the demo.
 
 ```bash
-docker compose up     # http://localhost:8000/docs
-curl -X POST localhost:8000/api/validate/lead-capture -H 'X-User: make' -H 'content-type: application/json' -d '{"email":"a@mailinator.com","consent":true}'
+docker compose up -d                                              # http://localhost:8000/docs
+KEY=$(docker compose exec runs python -m harness key make demo)    # printed once
+curl -X POST localhost:8000/api/validate/lead-capture -H "X-API-Key: $KEY" -H 'content-type: application/json' -d '{"email":"a@mailinator.com","consent":true}'
 ```
 
 ![The run API: runs from n8n, Make and Zapier, with what the rules found](docs/screenshots/runs.png)
@@ -60,7 +61,7 @@ The run API also works the shared inbox itself, with the same `src/core.js` the 
 | Review outcomes | Handled, accepted, blocked or not for us, kept with who decided. A lookalike sender or a bank-detail change can never be accepted. |
 | Learned from reviewers | When people accept purchase orders from the same unknown domain twice, Mailroom suggests adding the customer. The what-if re-decides past mail with the change; only the operations lead applies it, and mail already decided stays as people decided it. |
 | Watches | Drafts waiting past the approval target alert the right Slack channel once. Damaged-goods or wrong-item complaints that cluster within a day are matched to the carrier in the Orders sheet and posted once to #operations. |
-| Platform | API keys (hashed, shown once; `AUTH=keys` turns off the `X-User` header), a rate limit per caller, roles (agent, operations lead, viewer, the tools' service accounts), settings checked against ranges, signed outgoing webhooks with retries, CSV exports, schema migrations and a worker. |
+| Platform | API keys for everyone (hashed, shown once), a rate limit per caller and per refused address, roles (agent, operations lead, viewer, the tools' service accounts), settings checked against ranges, signed outgoing webhooks with retries (public https addresses only), CSV exports, schema migrations and a worker. |
 
 ```bash
 python -m harness service-demo     # run the recorded Monday through the service
@@ -81,7 +82,7 @@ python -m harness site     # rebuild the live demo
 pip install -r requirements.txt && python -m pytest -q
 ```
 
-You need Python 3.9+ and Node.js 18+. No API key is needed: the harness replays recorded model outputs.
+You need Python 3.9+ and Node.js 18+. No API key is needed: the answers to the sample emails are sample text written by hand in `data/`, so the evals measure the workflow and the code around the model, not the model.
 
 **In n8n:** import `workflow/inbox-agent.json`. Connect Gmail (OAuth2), Google Sheets (OAuth2), HubSpot and an HTTP header credential with your Anthropic key (`x-api-key`). Set the sheet ID, and edit the customers and price list in the Decide node, or swap them for a CRM lookup. Then activate. The helpdesk node is a plain HTTP request: point it at Zendesk, Freshdesk or your own API.
 

@@ -1,4 +1,5 @@
-"""Scores a replay of the fixture inbox against what should happen to each email."""
+"""Scores a replay of the fixture inbox against what should happen to each email. The model's answers are samples written by hand
+(data/model_replies.json), so this measures the workflow and the code around the model, not the model."""
 import json
 import re
 

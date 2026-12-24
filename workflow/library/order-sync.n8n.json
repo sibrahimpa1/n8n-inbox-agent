@@ -32,11 +32,19 @@
    "parameters": {
     "method": "POST",
     "url": "={{ $env.RUN_API_URL }}/api/validate/order-sync",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
     "sendBody": true,
     "specifyBody": "json",
     "jsonBody": "={{ JSON.stringify($json) }}",
     "options": {
      "timeout": 15000
+    }
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "MAILROOM",
+     "name": "Mailroom API key (X-API-Key)"
     }
    },
    "retryOnFail": true,
@@ -116,7 +124,10 @@
     300
    ],
    "parameters": {
-    "operation": "row.upsert"
+    "operation": "row.upsert",
+    "options": {
+     "cellFormat": "RAW"
+    }
    },
    "credentials": {
     "googleSheetsOAuth2Api": {
@@ -184,9 +195,20 @@
     1300,
     700
    ],
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "MAILROOM",
+     "name": "Mailroom API key (X-API-Key)"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000,
    "parameters": {
     "method": "POST",
     "url": "={{ $env.RUN_API_URL }}/api/errors/order-sync",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
     "sendBody": true,
     "specifyBody": "json",
     "jsonBody": "={{ JSON.stringify({ node: $prevNode.name, error: $json.error, item: $json }) }}"

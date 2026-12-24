@@ -12,19 +12,22 @@ harness/inbox.py.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import logging
+import os
 
 from workflow import library, rules
 
 from .inbox import InboxDesk
+from .platform import net
 from .platform.access import ApiKeys, RateLimit, WebhookLog, sign
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
 from .platform.jobs import Jobs, Permanent
-from .platform.store import Store
+from .platform.store import Conflict, Store
 
 log = logging.getLogger("runs")
 
@@ -55,6 +58,7 @@ DEFAULT_SETTINGS = {"sales_channel": "#sales", "ap_channel": "#ap-review", "purc
                     "confidence_threshold": 0.75, "lead_approval_over": 500, "archive_newsletters": True,
                     "undo_seconds": 30, "sla_minutes": 60, "cluster_min": 3, "cluster_hours": 24,
                     "webhook_tolerance_seconds": 300, "rate_per_minute": 120, "inbox_secret": "demo-inbox-secret"}
+DEMO_SECRET = DEFAULT_SETTINGS["inbox_secret"]
 LIMITS = {"max_attempts": (1, 10), "lead_approval_over": (0, 100000), "undo_seconds": (0, 300), "sla_minutes": (5, 1440),
           "cluster_min": (2, 10), "cluster_hours": (1, 168), "webhook_tolerance_seconds": (30, 3600), "rate_per_minute": (10, 10000)}
 RANGES = {"confidence_threshold": (0.5, 0.99)}
@@ -69,21 +73,36 @@ ENV = {"hubspot": ["HUBSPOT_APP_TOKEN"], "sheets": ["GOOGLE_SERVICE_ACCOUNT_JSON
        "helpdesk": ["HELPDESK_URL", "HELPDESK_TOKEN"], "webhooks": []}
 
 
-class Idem(Mock):
-    """An integration that, like HubSpot upsert or a QuickBooks RequestId, does the same thing once per key."""
+def cell(v):
+    """A spreadsheet runs a cell that starts with =, +, - or @ as a formula, and subjects and names come from strangers."""
+    return "'" + v if isinstance(v, str) and v.lstrip(" ")[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else v
 
-    def __init__(self, name, prefix):
+
+class Idem(Mock):
+    """An integration that, like HubSpot upsert or a QuickBooks RequestId, does the same thing once per key.
+    What was done is kept in the database, so a job retried after a restart, or by the other process, still finds it."""
+
+    def __init__(self, name, prefix, store):
         super().__init__(name)
-        self.prefix, self.done, self.sent = prefix, {}, []
+        self.prefix, self.s, self.sent = prefix, store, []
+
+    @property
+    def done(self):
+        return {r["key"]: r["ref"] for r in self.s.x("SELECT key, ref FROM effects WHERE app=?", (self.prefix,)).fetchall()}
 
     def call(self, op, **kw):
         super().call(op, **kw)
-        k = kw.get("key")
-        if k not in self.done:
-            self.done[k] = f"{self.prefix}-{100 + len(self.done) + 1}"
-            if kw.get("text"):
-                self.sent.append({"ref": self.done[k], "channel": kw.get("channel"), "text": kw["text"]})
-        return {"ref": self.done[k], "op": op}
+        with self.s.tx():
+            k = kw.get("key")
+            row = self.s.x("SELECT ref FROM effects WHERE app=? AND key=?", (self.prefix, k)).fetchone()
+            if row:
+                return {"ref": row["ref"], "op": op}
+            n = self.s.x("SELECT COUNT(*) FROM effects WHERE app=?", (self.prefix,)).fetchone()[0]
+            ref = f"{self.prefix}-{100 + n + 1}"
+            self.s.x("INSERT INTO effects VALUES (?,?,?,?)", (self.prefix, k, ref, self.s.clock()))
+        if kw.get("text"):
+            self.sent.append({"ref": ref, "channel": kw.get("channel"), "text": kw["text"]})
+        return {"ref": ref, "op": op}
 
 
 class Outbound(Mock):
@@ -105,15 +124,30 @@ class Outbound(Mock):
         return super().call(op, **kw)
 
 
+class LiveOutbound(Outbound):
+    """The real sender (PRODUCT_LIVE=1): only to public https addresses, no redirects, ten seconds."""
+
+    def call(self, op, **kw):
+        self.calls.append({"op": op, "url": kw["url"]})
+        try:
+            return dict(net.post(kw["url"], kw["body"].encode(), kw["headers"]), op=op)
+        except net.Refused as e:
+            raise Permanent(str(e))
+
+    def status(self):
+        return {"name": self.name, "mode": "live", "configured": True, "calls": len(self.calls)}
+
+
 class Service(InboxDesk):
     def __init__(self, store=None, token=None, allow_user_header=True):
         self.s = store or Store()
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=60)
         self.roles = Roles(USERS, PERMISSIONS)
-        self.adapters = {"hubspot": Idem("HubSpot CRM", "HS"), "sheets": Idem("Google Sheets", "ROW"), "quickbooks": Idem("QuickBooks Online", "BILL"),
-                         "slack": Idem("Slack", "MSG"), "claude": Mock("Claude (replayed)"), "gmail": Idem("Gmail (orders@)", "GM"),
-                         "shopify": Mock("Shopify webhooks"), "helpdesk": Idem("Helpdesk", "TCK"), "webhooks": Outbound("Outgoing webhooks")}
+        out = LiveOutbound if os.environ.get("PRODUCT_LIVE") == "1" else Outbound
+        self.adapters = {"hubspot": Idem("HubSpot CRM", "HS", self.s), "sheets": Idem("Google Sheets", "ROW", self.s), "quickbooks": Idem("QuickBooks Online", "BILL", self.s),
+                         "slack": Idem("Slack", "MSG", self.s), "claude": Mock("Language model (sample answers)"), "gmail": Idem("Gmail (orders@)", "GM", self.s),
+                         "shopify": Mock("Shopify webhooks"), "helpdesk": Idem("Helpdesk", "TCK", self.s), "webhooks": out("Outgoing webhooks")}
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
@@ -131,6 +165,10 @@ class Service(InboxDesk):
         @self.jobs.handler("slack.alert")
         def slack(p, job):
             return {"ts": self.adapters["slack"].call("chat.postMessage", key=p["key"], channel=p["channel"], text=p["text"])["ref"]}
+
+        @self.jobs.handler("tool.error")
+        def tool_error(p, job):
+            raise Permanent(f"this step runs in {p['via']}; retry it there, then drop it here")
 
         @self.jobs.handler("webhook.deliver")
         def deliver(p, job):
@@ -156,32 +194,65 @@ class Service(InboxDesk):
             self._deny(who, perm, target, why or f"{u['name']} ({u['role']}) can't {perm}; allowed: {', '.join(PERMISSIONS.get(perm, [])) or 'nobody'}")
 
     # ---------- validation (what n8n, Make and Zapier call) ----------
-    def _seen_invoices(self):
-        """Invoice numbers already posted: kept in the database, so a resent invoice after a restart is still a duplicate."""
-        return {r["id"] for r in self.s.list("invoices", limit=1000000)}
+    def _invoice_id(self, payload):
+        return f"{str(payload.get('sender_domain') or '').lower()}:{payload.get('invoice_number')}"
+
+    def _old_invoice(self, payload):
+        """Rows written before numbers were kept per vendor."""
+        r = self.s.get("invoices", str(payload.get("invoice_number")))
+        return r is not None and r.get("run") == "invoice:" + self._invoice_id(payload)
+
+    def _check(self, flow, payload):
+        """The shared rules. Two vendors may use the same invoice number, so a number counts as seen per vendor;
+        it is kept in the database, so a resent invoice after a restart is still a duplicate."""
+        if flow not in library.BY_ID:
+            raise KeyError(flow)
+        if not isinstance(payload, dict):
+            raise ValueError("the payload is a JSON object")
+        seen = None
+        if flow == "invoice-to-accounting" and (self.s.get("invoices", self._invoice_id(payload)) or self._old_invoice(payload)):
+            seen = {payload.get("invoice_number")}
+        try:
+            return rules.validate(flow, payload, seen)
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            raise ValueError(f"the payload doesn't fit {flow}: {type(e).__name__} {e}")
 
     def validate(self, who, flow, payload):
         self.roles.require(who, "run.start")
-        seen = self._seen_invoices() if flow == "invoice-to-accounting" else None
-        return rules.validate(flow, payload, seen)
+        return self._check(flow, payload)
+
+    def report_error(self, who, flow, node, error, item=None):
+        """The error branch of an exported workflow: a step that failed for good inside n8n, Make or Zapier."""
+        self.roles.require(who, "run.start")
+        if flow not in library.BY_ID:
+            raise KeyError(flow)
+        node, error = str(node or "unknown step")[:200], str(error or "no message")[:1000]
+        raw = json.dumps([flow, node, error, item], sort_keys=True, default=str)
+        key = "tool:" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+        with self.s.tx():
+            job = self.jobs.park("tool.error", {"flow": flow, "node": node, "via": who}, error, key)
+            if not job["duplicate"]:
+                self.audit.record(who, "tool.error", f"job:{job['id']}", {"flow": flow, "node": node}, role=self._role(who))
+                self._alert(key, self.s.setting("error_alerts"), f"{flow}: “{node}” failed in {who}.")
+        return {"job": job["id"], "duplicate": job["duplicate"]}
 
     # ---------- runs ----------
     def start(self, who, flow, payload, via="api"):
         self.roles.require(who, "run.start")
-        if flow not in library.BY_ID:
-            raise KeyError(flow)
-        v = rules.validate(flow, payload, self._seen_invoices() if flow == "invoice-to-accounting" else None)
-        key = v["key"]
-        existing = self.s.get("runs", key)
-        if existing:
-            self.audit.record(who, "run.duplicate", key, {"flow": flow, "via": via}, role=self.roles.user(who)["role"])
-            return {"run": key, "duplicate": True, "status": existing["_status"]}
-        run = {"id": key, "flow": flow, "via": via, "payload": payload, "validation": v, "steps": [], "route": v["route"]}
-        self.s.put("runs", key, run, status="queued")
-        if flow == "invoice-to-accounting" and v["route"] == "post":
-            self.s.put("invoices", payload.get("invoice_number"), {"id": payload.get("invoice_number"), "run": key}, status="posted")
-        self.jobs.enqueue("flow.run", {"run": key, "flow": flow}, key=f"run:{key}", max_attempts=self.s.setting("max_attempts"))
-        self.audit.record(who, "run.started", key, {"flow": flow, "route": v["route"], "via": via}, role=self.roles.user(who)["role"])
+        with self.s.tx():  # the run, its invoice number and its job are written together or not at all
+            v = self._check(flow, payload)
+            key = v["key"]
+            existing = self.s.get("runs", key)
+            if existing and existing["_status"] != "dropped":
+                self.audit.record(who, "run.duplicate", key, {"flow": flow, "via": via}, role=self.roles.user(who)["role"])
+                return {"run": key, "duplicate": True, "status": existing["_status"]}
+            again = existing["_version"] if existing else 0
+            run = {"id": key, "flow": flow, "via": via, "payload": payload, "validation": v, "steps": [], "route": v["route"]}
+            self.s.put("runs", key, run, status="queued")
+            if flow == "invoice-to-accounting" and v["route"] == "post":
+                self.s.put("invoices", self._invoice_id(payload), {"id": payload.get("invoice_number"), "run": key}, status="posted")
+            self.jobs.enqueue("flow.run", {"run": key, "flow": flow}, key=f"run:{key}" + (f":{again}" if again else ""), max_attempts=self.s.setting("max_attempts"))
+            self.audit.record(who, "run.started", key, {"flow": flow, "route": v["route"], "via": via}, role=self.roles.user(who)["role"])
         return {"run": key, "duplicate": False, "route": v["route"]}
 
     def _call(self, run, step, app, op, **kw):
@@ -249,13 +320,28 @@ class Service(InboxDesk):
         job = self.jobs.get(job_id)
         if job is None:
             raise KeyError(job_id)
-        getattr(self.jobs, what)(job_id, who)
-        if what == "retry" and job["kind"] == "mail.process":
-            mid = job["payload"]["mail"]
-            r = self.s.get("mail", mid)
-            if r is not None:
-                self.s.put("mail", mid, dict({k: v for k, v in r.items() if not k.startswith("_")}, route="retrying"), status="retrying")
+        with self.s.tx():
+            if not getattr(self.jobs, what)(job_id, who):
+                raise Conflict(f"job {job_id} is not in the error queue")
+            p = job["payload"]
+            if job["kind"] == "mail.process":
+                r = self.s.get("mail", p["mail"])
+                if r is not None and what == "retry":
+                    self.s.put("mail", p["mail"], dict({k: v for k, v in r.items() if not k.startswith("_")}, route="retrying"), status="retrying")
+            if job["kind"] == "draft.send":
+                self._send_retried(p["mail"], who, what)
+            if job["kind"] == "flow.run" and what == "drop":
+                self._run_dropped(p["run"])
         return self.jobs.get(job_id)
+
+    def _run_dropped(self, key):
+        """A dropped run gives its invoice number back, or the resent invoice would be skipped as already posted."""
+        row = self.s.get("runs", key)
+        if row is None:
+            return
+        self.s.put("runs", key, {k: v for k, v in row.items() if not k.startswith("_")}, status="dropped")
+        if row["flow"] == "invoice-to-accounting":
+            self.s.x("DELETE FROM records WHERE collection='invoices' AND id=?", (self._invoice_id(row["payload"]),))
 
     def update_setting(self, who, key, value):
         role = self.roles.user(who)["role"]
@@ -293,8 +379,9 @@ class Service(InboxDesk):
     # ---------- outgoing webhooks, keys, exports ----------
     def subscribe(self, who, url, events):
         self._need(who, "webhooks.manage", "webhooks")
-        if not isinstance(url, str) or not url.startswith("https://"):
-            raise ValueError("webhook URLs must use https")
+        net.check_url(url)
+        if not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+            raise ValueError("events is a list of names")
         bad = [e for e in events if e not in WEBHOOK_EVENTS]
         if bad or not events:
             raise ValueError(f"unknown events {bad}; choose from {list(WEBHOOK_EVENTS)}")
@@ -357,7 +444,7 @@ class Service(InboxDesk):
         if rows:
             w = csv.DictWriter(buf, fieldnames=list(rows[0]))
             w.writeheader()
-            w.writerows(rows)
+            w.writerows({k: cell(v) for k, v in r.items()} for r in rows)
         return buf.getvalue()
 
     def integrations(self):

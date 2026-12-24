@@ -20,6 +20,9 @@
    "action": "POST",
    "operation": "invoice-to-accounting",
    "url": "{{RUN_API_URL}}/api/validate/invoice-to-accounting",
+   "headers": {
+    "X-API-Key": "{{MAILROOM_API_KEY}}"
+   },
    "note": "Webhooks by Zapier, POST, payload type JSON, pass every field",
    "on_error": "Zapier autoreplay on; failures also POST to {{RUN_API_URL}}/api/errors/invoice-to-accounting"
   },

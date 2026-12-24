@@ -422,7 +422,7 @@
   function csv(rows) {
     if (!rows.length) return "";
     var k = Object.keys(rows[0]);
-    return [k.join(",")].concat(rows.map(function (r) { return k.map(function (c) { var v = String(r[c] == null ? "" : r[c]); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); })).join("\n");
+    return [k.join(",")].concat(rows.map(function (r) { return k.map(function (c) { var v = String(r[c] == null ? "" : r[c]); if (/^\s*[=+\-@]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); })).join("\n");
   }
   function exportRows(what) {
     if (what === "mail") return R.map(function (r) { var e = email(r.id); return { mail: r.id, received: e.received, from: e.from, subject: e.subject, route: r.route, issues: r.issues.join("; "), resolved: (S.resolved[r.id] || {}).outcome || "" }; });

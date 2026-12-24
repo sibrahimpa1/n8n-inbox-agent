@@ -1,6 +1,6 @@
-"""The run API (FastAPI). n8n, Make and Zapier authenticate with API keys (X-API-Key) as service
-accounts; people use X-User until SSO is wired in (AUTH=keys turns X-User off). Every caller has a
-token-bucket rate limit. Start it with RUNS_SERVICE=1 uvicorn harness.api:app
+"""The run API (FastAPI). Everyone authenticates with an API key (X-API-Key): n8n, Make and Zapier as service
+accounts, people as themselves. AUTH=demo also accepts X-User, which proves nothing and is for a laptop only.
+Every caller has a token-bucket rate limit. Start it with RUNS_SERVICE=1 uvicorn harness.api:app
 
     POST /api/validate/{flow}            the shared rules, for an HTTP step in any tool
     POST /api/runs/{flow}                run the whole workflow here, once per idempotency key
@@ -14,6 +14,8 @@ token-bucket rate limit. Start it with RUNS_SERVICE=1 uvicorn harness.api:app
     GET  /api/suggestions, /api/suggestions/{id}/what-if; POST .../apply|dismiss
     GET  /api/clusters; POST /api/watches/run
     GET  /api/errors; POST /api/errors/{job}/retry|drop
+    POST /api/errors/{flow}              the error branch of an exported workflow
+    GET  /api/health (the process answers), /api/ready (the database does)
     GET  /api/export/{mail|drafts|runs|errors|audit}.csv
 """
 import os
@@ -21,33 +23,90 @@ import os
 try:
     from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
     from fastapi.responses import JSONResponse, PlainTextResponse
+    from starlette.concurrency import run_in_threadpool
+    from starlette.requests import ClientDisconnect
 except ImportError:
     FastAPI = None
 
 from workflow import library
 
+from .platform.access import RateLimit
 from .platform.auth import Forbidden
 from .platform.store import Conflict
-from .service import Service
+from .service import DEMO_SECRET, Service
+
+MAX_BODY = 2_000_000
+HEADERS = [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"no-referrer"), (b"cache-control", b"no-store"), (b"x-frame-options", b"DENY")]
+CSP = (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'")
+
+
+class Shell:
+    """Around every request: a body limit that also holds for chunked uploads, and the security headers."""
+
+    def __init__(self, app, limit=MAX_BODY):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        extra = HEADERS + ([] if scope["path"] in ("/docs", "/redoc", "/openapi.json") else [CSP])
+
+        async def reply(message):
+            if message["type"] == "http.response.start":
+                have = {k.lower() for k, _ in message["headers"]}
+                message["headers"] = list(message["headers"]) + [h for h in extra if h[0] not in have]
+            await send(message)
+
+        size = dict(scope["headers"]).get(b"content-length", b"0")
+        if not size.isdigit() or int(size) > self.limit:
+            return await JSONResponse({"detail": "The request is too large."}, 413)(scope, receive, reply)
+        parts, total = [], 0
+        while True:  # read here, up to the limit, then hand the whole body on
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                raise ClientDisconnect()
+            parts.append(m.get("body", b""))
+            total += len(parts[-1])
+            if total > self.limit:
+                return await JSONResponse({"detail": "The request is too large."}, 413)(scope, receive, reply)
+            if not m.get("more_body"):
+                break
+        body, sent = b"".join(parts), []
+
+        async def replay():
+            if not sent:
+                sent.append(1)
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, reply)
 
 
 def make_app(svc=None):
     from .platform.logs import RECENT
 
     svc = svc or Service()
-    app = FastAPI(title="Mailroom run API", version="3.0")
+    app = FastAPI(title="Mailroom run API", version="4.0")
+    app.add_middleware(Shell)
     keys_only = os.environ.get("AUTH") == "keys" or not svc.allow_user_header
+    strangers = RateLimit(svc.s.clock, per_minute=30)  # refused calls, per address: guessing is slow and can't flood the audit log
 
-    def identity(x_api_key: str = Header(None), x_user: str = Header(None)):
+    def refuse(request, status, why):
+        wait = strangers.take(request.client.host if request.client else "?")
+        if wait:
+            raise HTTPException(429, f"Too many refused calls: try again in {wait} s.", headers={"Retry-After": str(int(wait) + 1)})
+        raise HTTPException(status, why)
+
+    def identity(request: Request, x_api_key: str = Header(None), x_user: str = Header(None)):
         who = svc.keys.verify(x_api_key) if x_api_key else None
         if x_api_key and who is None:
-            raise HTTPException(401, "Unknown or revoked API key.")
+            refuse(request, 401, "Unknown or revoked API key.")
         if who is None and x_user and not keys_only:
             who = x_user
         if who is None:
-            raise HTTPException(401, "Send X-API-Key" + ("" if keys_only else " or X-User") + ".")
+            refuse(request, 401, "Send X-API-Key" + ("" if keys_only else " or X-User") + ".")
         if who not in svc.roles.users:
-            raise HTTPException(403, "Unknown user.")
+            refuse(request, 403, "Unknown user.")
         wait = svc.limits.take(who)
         if wait:
             raise HTTPException(429, f"Rate limit: try again in {wait} s.", headers={"Retry-After": str(int(wait) + 1)})
@@ -66,11 +125,32 @@ def make_app(svc=None):
             raise HTTPException(422, str(e))
 
     def match(if_match):
-        return None if if_match in (None, "", "*") else int(str(if_match).strip('"W/'))
+        """The version the caller saw. Changing mail without saying which version is refused, or the last click would win."""
+        v = str(if_match or "").strip()
+        v = v[2:] if v.startswith("W/") else v
+        v = v.strip('"')
+        if not v:
+            raise HTTPException(428, "Send If-Match with the version you read (the ETag of GET /api/inbox/{mail}).")
+        if not v.isdigit() or len(v) > 12:
+            raise HTTPException(400, "If-Match is the ETag of GET /api/inbox/{mail}.")
+        return int(v)
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "jobs": svc.jobs.counts(), "audit": svc.audit.verify(), "schema": svc.s.schema_version()}
+        return {"ok": True}
+
+    @app.get("/api/ready")
+    def ready():
+        try:
+            schema = svc.s.schema_version()
+        except Exception:  # noqa: BLE001 - whatever is wrong with the database, the answer is the same
+            raise HTTPException(503, "The database does not answer.")
+        return {"ready": True, "schema": schema}
+
+    @app.get("/api/status")
+    def status(who: str = Depends(identity)):
+        guard(svc.roles.require, who, "audit.read")
+        return {"jobs": svc.jobs.counts(), "audit": svc.audit.verify(), "schema": svc.s.schema_version()}
 
     @app.get("/api/flows")
     def flows():
@@ -102,14 +182,22 @@ def make_app(svc=None):
     @app.post("/api/hooks/inbox")
     async def inbox_hook(request: Request):
         body = await request.body()
-        try:
-            r = svc.inbox_webhook(dict(request.headers), body)
-        except PermissionError as e:
-            raise HTTPException(401, str(e))
-        except ValueError as e:
-            raise HTTPException(422, str(e))
-        svc.jobs.run_due()
-        return r
+        if keys_only and svc.s.setting("inbox_secret") == DEMO_SECRET:
+            raise HTTPException(503, "Set INBOX_SECRET before taking mail: it still has the demo value.")
+        if strangers.peek(request.client.host if request.client else "?"):  # refused too often: don't even write the refusal down
+            refuse(request, 401, "")
+
+        def work():
+            try:
+                r = svc.inbox_webhook(dict(request.headers), body)
+            except PermissionError as e:
+                refuse(request, 401, str(e))
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            svc.jobs.run_due()
+            return r
+
+        return await run_in_threadpool(work)
 
     @app.post("/api/inbox/messages")
     def receive(email: dict = Body(...), who: str = Depends(identity)):
@@ -151,8 +239,8 @@ def make_app(svc=None):
         return guard(svc.bulk_preview, who, (body or {}).get("ids"))
 
     @app.post("/api/drafts/bulk")
-    def bulk(token: str = Body(..., embed=True), who: str = Depends(identity)):
-        return guard(svc.bulk_approve, who, token)
+    def bulk(token: str = Body(...), ids: list = Body(None), who: str = Depends(identity)):
+        return guard(svc.bulk_approve, who, token, ids)
 
     @app.post("/api/drafts/bulk/{batch}/undo")
     def bulk_undo(batch: str, who: str = Depends(identity)):
@@ -191,6 +279,12 @@ def make_app(svc=None):
         guard(svc.roles.require, who, "run.read")
         return svc.jobs.list("dead")
 
+    @app.post("/api/errors/{flow}")
+    def report_error(flow: str, body: dict = Body(...), who: str = Depends(identity)):
+        r = guard(svc.report_error, who, flow, body.get("node"), body.get("error"), body.get("item"))
+        svc.jobs.run_due()
+        return r
+
     @app.post("/api/errors/{job_id}/{what}")
     def error_action(job_id: int, what: str, who: str = Depends(identity)):
         if what not in ("retry", "drop"):
@@ -206,6 +300,7 @@ def make_app(svc=None):
 
     @app.get("/api/settings")
     def settings(who: str = Depends(identity)):
+        guard(svc.roles.require, who, "audit.read")
         return svc.settings()
 
     @app.put("/api/settings/{key}")
@@ -246,7 +341,8 @@ def make_app(svc=None):
                                  headers={"Content-Disposition": f'attachment; filename="{what}.csv"'})
 
     @app.get("/api/integrations")
-    def integrations():
+    def integrations(who: str = Depends(identity)):
+        guard(svc.roles.require, who, "audit.read")
         return svc.integrations()
 
     @app.get("/api/logs")
@@ -265,7 +361,14 @@ def _service():
     from .platform.store import Store
 
     logs.setup(stream=sys.stdout)
-    return make_app(Service(Store(os.environ.get("RUNS_DB", "var/runs.db"))))
+    svc = Service(Store(os.environ.get("RUNS_DB", "var/runs.db")), allow_user_header=os.environ.get("AUTH") == "demo")
+    secret = os.environ.get("INBOX_SECRET")
+    if secret and secret != svc.s.setting("inbox_secret"):
+        if len(secret) < 16:
+            raise SystemExit("INBOX_SECRET needs at least 16 characters")
+        svc.s.set_setting("inbox_secret", secret)
+        svc.audit.record("system", "settings.changed", "inbox_secret", {"from": "INBOX_SECRET"}, role="Service")
+    return make_app(svc)
 
 
 app = _service() if FastAPI and os.environ.get("RUNS_SERVICE") == "1" else None
