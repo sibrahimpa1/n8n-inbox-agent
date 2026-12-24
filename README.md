@@ -4,7 +4,7 @@ An n8n agent for a shared inbox such as orders@, with the desk where people fini
 
 **Live demo: https://sibrahimpa1.github.io/n8n-inbox-agent/** (made-up dental supplier, sample emails)
 
-![The desk: the sorting rack, the mail sorted by when it is due, and a price conflict to settle](docs/screenshots/inbox.png)
+![The inbox: folders, the mail sorted by when it is due, and a price conflict to settle](docs/screenshots/inbox.png)
 
 ## What it does
 
@@ -18,7 +18,7 @@ An n8n agent for a shared inbox such as orders@, with the desk where people fini
 
 | | |
 |---|---|
-| ![The shift split between three people, with late mail in red](docs/screenshots/shift.png) | ![The n8n workflow with the number of emails through each step](docs/screenshots/workflow.png) |
+| ![The shift split between three people, with the late mail marked](docs/screenshots/shift.png) | ![The n8n workflow with the number of emails through each step](docs/screenshots/workflow.png) |
 
 The repo also holds four smaller workflows (website leads, supplier invoices, Shopify orders, a weekly report), each written once and exported for n8n and Make, with a step list for Zapier.
 

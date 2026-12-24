@@ -13,7 +13,7 @@ from .replay import DEFAULT_FAILURES, ROOT, load
 
 WEB = ROOT / "web"
 SCRIPTS = {"CORE": ROOT / "src" / "core.js", "PIPELINE": ROOT / "src" / "pipeline.js", "CASES": ROOT / "src" / "cases.js", "SHIFT": ROOT / "src" / "shift.js",
-           "DESK": WEB / "desk.js", "WORKFLOWS": WEB / "workflows.js", "ADMIN": WEB / "admin.js", "APP": WEB / "app.js"}
+           "DESK": WEB / "desk.js", "ICONS": WEB / "icons.js", "WORKFLOWS": WEB / "workflows.js", "ADMIN": WEB / "admin.js", "APP": WEB / "app.js"}
 
 
 def day():
@@ -53,11 +53,12 @@ def payload():
 
 def build(out=ROOT / "site" / "index.html"):
     data = json.dumps(payload(), separators=(",", ":"), sort_keys=True).replace("</", "<\\/").replace("<!--", "<\\!--")
-    parts = {"CSS": (WEB / "style.css").read_text(), "DATA": "window.MAILROOM = " + data + ";", **{k: p.read_text() for k, p in SCRIPTS.items()}}
+    css = re.sub(r"url\((fonts/[\w.-]+)\)", lambda m: "url(data:font/woff2;base64," + base64.b64encode((WEB / m.group(1)).read_bytes()).decode() + ")", (WEB / "style.css").read_text())
+    parts = {"CSS": css, "DATA": "window.MAILROOM = " + data + ";", **{k: p.read_text() for k, p in SCRIPTS.items()}}
     html = re.sub(r"/\*(" + "|".join(parts) + r")\*/", lambda m: parts[m.group(1)], (WEB / "index.html").read_text())
     # The page may run these scripts and nothing else, and may not call out at all.
     sha = lambda tag: " ".join("'sha256-" + base64.b64encode(hashlib.sha256(x.encode()).digest()).decode() + "'" for x in re.findall(rf"<{tag}>(.*?)</{tag}>", html, re.S))  # noqa: E731
-    policy = f"default-src 'none'; script-src {sha('script')}; style-src {sha('style')}; img-src data:; base-uri 'none'; form-action 'none'"
+    policy = f"default-src 'none'; script-src {sha('script')}; style-src {sha('style')}; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
     html = html.replace("CONTENT_POLICY", policy, 1)
     Path(out).write_text(html)
     return str(Path(out).relative_to(ROOT))
