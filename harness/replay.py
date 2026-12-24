@@ -73,7 +73,8 @@ class World:
     def __init__(self, failures=None, recorded=None):
         w = load("world.json")
         self.recorded = recorded if recorded is not None else load("model_replies.json")
-        self.sheets = {"Orders": copy.deepcopy(w["orders_sheet"]), "AP inbox": [], "Review": [], "Errors": []}
+        self.sheets = {"Orders": copy.deepcopy(w["orders_sheet"]), "AP inbox": [], "Review": [], "Errors": [], "Quarantine": [],
+                       "Stock": [{"sku": k, "free": v["free"], "promised": 0, "incoming": "; ".join(f"{x['qty']}@{x['eta']}" for x in v["incoming"])} for k, v in w["stock"].items()]}
         self.deals, self.tickets, self.drafts, self.labels, self.sent = [], [], [], [], []
         self.calls = []
         self.failures = dict(failures or {})  # (node, message_id) -> how many attempts fail
@@ -250,7 +251,8 @@ def summary(run):
     decided = run.outputs.get("Decide", [])
     return {
         "routes": {d["id"]: d["route"] for d in decided},
-        "skipped": [(i["id"], i["screen"]["reason"]) for i in run.outputs.get("Pre-screen", []) if i["screen"]["action"] != "continue"],
+        "skipped": [(i["id"], i["screen"]["reason"]) for i in run.outputs.get("Pre-screen", []) if i["screen"]["action"] not in ("continue", "quarantine")],
+        "quarantined": [(i["id"], i["screen"]["reason"]) for i in run.outputs.get("Pre-screen", []) if i["screen"]["action"] == "quarantine"],
         "orders": w.sheets["Orders"], "deals": w.deals, "tickets": w.tickets, "drafts": w.drafts,
         "review": w.sheets["Review"], "errors": w.sheets["Errors"], "ap": w.sheets["AP inbox"], "sent": w.sent,
     }

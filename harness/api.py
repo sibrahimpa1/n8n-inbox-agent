@@ -9,7 +9,12 @@ Every caller has a token-bucket rate limit. Start it with RUNS_SERVICE=1 uvicorn
     GET  /api/inbox                      mail, paged, filter by route, draft state, q
     GET  /api/inbox/{mail}               one email with its decision, draft and history (ETag)
     PATCH /api/inbox/{mail}/draft        edit a reply; code re-checks it (If-Match)
-    POST /api/inbox/{mail}/approve|discard|undo|resolve
+    POST /api/inbox/{mail}/approve|discard|undo|resolve|ask|claim|unclaim|hand-over|let-in
+    POST /api/inbox/{mail}/settle/preview, /api/inbox/{mail}/settle   an order against stock and price
+    GET  /api/cases, /api/cases/{id}     every email, decision and parcel of one PO
+    GET  /api/shift; POST /api/shift/deal|away; GET /api/shift/without/{user}
+    GET  /api/rules; POST /api/rules, /api/rules/test; PUT /api/rules/{id}; POST /api/rules/{id}/off|trial|live|removed
+    POST /api/domains/{domain}/block|unblock
     POST /api/drafts/bulk/preview, /api/drafts/bulk, /api/drafts/bulk/{batch}/undo
     GET  /api/suggestions, /api/suggestions/{id}/what-if; POST .../apply|dismiss
     GET  /api/clusters; POST /api/watches/run
@@ -135,6 +140,18 @@ def make_app(svc=None):
             raise HTTPException(400, "If-Match is the ETag of GET /api/inbox/{mail}.")
         return int(v)
 
+    def obj(body, key):
+        v = (body or {}).get(key)
+        if v is not None and not isinstance(v, dict):
+            raise HTTPException(422, f"{key} is an object")
+        return v
+
+    def text(body, key):
+        v = (body or {}).get(key)
+        if v is not None and not (isinstance(v, str) and len(v) <= 20000):
+            raise HTTPException(422, f"{key} is text")
+        return v
+
     @app.get("/api/health")
     def health():
         return {"ok": True}
@@ -218,6 +235,16 @@ def make_app(svc=None):
     def edit(mail: str, text: str = Body(..., embed=True), if_match: str = Header(None), who: str = Depends(identity)):
         return guard(svc.edit_draft, who, mail, text, expect=match(if_match))
 
+    @app.post("/api/inbox/{mail}/settle/preview")
+    def settle_preview(mail: str, body: dict = Body(None), who: str = Depends(identity)):
+        return guard(svc.settle_preview, who, mail, obj(body, "choice"))
+
+    @app.post("/api/inbox/{mail}/settle")
+    def settle(mail: str, body: dict = Body(...), who: str = Depends(identity)):
+        r = guard(svc.settle, who, mail, str(body.get("token", "")), obj(body, "choice"), text(body, "reply"))
+        svc.jobs.run_due()
+        return r
+
     @app.post("/api/inbox/{mail}/{action}")
     def act(mail: str, action: str, body: dict = Body(None), if_match: str = Header(None), who: str = Depends(identity)):
         body = body or {}
@@ -229,10 +256,75 @@ def make_app(svc=None):
             r = guard(svc.undo, who, mail)
         elif action == "resolve":
             r = guard(svc.resolve, who, mail, body.get("outcome"), body.get("note", ""), expect=match(if_match))
+        elif action == "ask":
+            r = guard(svc.ask, who, mail, text(body, "reply"), expect=match(if_match))
+        elif action == "claim":
+            r = guard(svc.claim, who, mail, take_over=body.get("take_over") is True)
+        elif action == "unclaim":
+            r = guard(svc.unclaim, who, mail)
+        elif action == "hand-over":
+            r = guard(svc.hand_over, who, mail, str(body.get("to", "")))
+        elif action == "let-in":
+            r = guard(svc.let_in, who, mail, expect=match(if_match))
         else:
-            raise HTTPException(404, "approve, discard, undo or resolve")
+            raise HTTPException(404, "approve, discard, undo, resolve, ask, claim, unclaim, hand-over or let-in")
         svc.jobs.run_due()
         return r
+
+    @app.get("/api/cases")
+    def cases(who: str = Depends(identity)):
+        return guard(svc.cases, who)
+
+    @app.get("/api/cases/{cid}")
+    def case(cid: str, who: str = Depends(identity)):
+        return guard(svc.case, who, cid)
+
+    @app.get("/api/shift")
+    def shift(who: str = Depends(identity)):
+        return guard(svc.shift, who)
+
+    @app.get("/api/shift/without/{user}")
+    def shift_without(user: str, who: str = Depends(identity)):
+        return guard(svc.shift, who, [user])
+
+    @app.post("/api/shift/deal")
+    def deal(token: str = Body(..., embed=True), who: str = Depends(identity)):
+        return guard(svc.deal_out, who, token)
+
+    @app.post("/api/shift/away")
+    def away(user: str = Body(...), away: bool = Body(...), who: str = Depends(identity)):
+        return guard(svc.set_away, who, user, away)
+
+    @app.get("/api/rules")
+    def rules(who: str = Depends(identity)):
+        guard(svc._need, who, "mail.read", "rules")
+        return svc.rules()
+
+    @app.post("/api/rules/test")
+    def rule_test(rule: dict = Body(...), who: str = Depends(identity)):
+        return guard(svc.rule_test, who, rule)
+
+    @app.post("/api/rules")
+    def rule_new(rule: dict = Body(...), who: str = Depends(identity)):
+        return guard(svc.save_rule, who, rule)
+
+    @app.put("/api/rules/{rid}")
+    def rule_save(rid: str, rule: dict = Body(...), if_match: str = Header(None), who: str = Depends(identity)):
+        return guard(svc.save_rule, who, rule, rid, expect=match(if_match))
+
+    @app.get("/api/rules/{rid}/versions")
+    def rule_versions(rid: str, who: str = Depends(identity)):
+        return guard(svc.rule_versions, who, rid)
+
+    @app.post("/api/rules/{rid}/{state}")
+    def rule_state(rid: str, state: str, who: str = Depends(identity)):
+        return guard(svc.rule_state, who, rid, state)
+
+    @app.post("/api/domains/{domain}/{what}")
+    def domain(domain: str, what: str, who: str = Depends(identity)):
+        if what not in ("block", "unblock"):
+            raise HTTPException(404, "block or unblock")
+        return guard(svc.block_domain if what == "block" else svc.unblock_domain, who, domain)
 
     @app.post("/api/drafts/bulk/preview")
     def bulk_preview(body: dict = Body(None), who: str = Depends(identity)):

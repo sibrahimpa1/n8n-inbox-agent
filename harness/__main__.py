@@ -31,10 +31,10 @@ def demo():
 
 
 def service_demo():
-    """Monday at orders@ through the run API's inbox, then a morning of library runs."""
-    from .service import demo_run
+    """Tuesday and Wednesday morning at orders@ through the run API's inbox, with a morning of library runs."""
+    from .service import demo_wednesday
 
-    svc = demo_run()
+    svc = demo_wednesday()
     snap = svc.snapshot()
     for m in snap["mail"]:
         d = m.get("draft") or {}

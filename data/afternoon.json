@@ -1,5 +1,5 @@
 {
- "about": "Afternoon mail for the service demo: a new practice the workflow doesn't know, and more damaged deliveries.",
+ "about": "Afternoon sample mail for the service demo: a new practice the workflow does not know, and more damaged deliveries. The answers are sample text written by hand, not output of a model.",
  "emails": [
   {
    "id": "A-01",
@@ -7,7 +7,9 @@
    "from": "Sabine Roth <einkauf@lindenhof-dental.example>",
    "subject": "PO-2026-1210 first order",
    "received": "2026-11-24T13:05:00Z",
-   "headers": {},
+   "headers": {
+    "Authentication-Results": "mx.northvale-supply.example; spf=pass smtp.mailfrom=lindenhof-dental.example; dkim=pass header.d=lindenhof-dental.example; dmarc=pass header.from=lindenhof-dental.example"
+   },
    "text": "Hello Northvale,\n\nWe opened our second practice and would like to order from you. PO-2026-1210 attached.\n\nSabine",
    "attachments": [
     {
@@ -22,7 +24,9 @@
    "from": "Sabine Roth <einkauf@lindenhof-dental.example>",
    "subject": "PO-2026-1211 bibs",
    "received": "2026-11-24T14:10:00Z",
-   "headers": {},
+   "headers": {
+    "Authentication-Results": "mx.northvale-supply.example; spf=pass smtp.mailfrom=lindenhof-dental.example; dkim=pass header.d=lindenhof-dental.example; dmarc=pass header.from=lindenhof-dental.example"
+   },
    "text": "One more order for bibs, PO-2026-1211 attached. Thanks!",
    "attachments": [
     {
@@ -37,7 +41,9 @@
    "from": "Sabine Roth <einkauf@lindenhof-dental.example>",
    "subject": "PO-2026-1212 saliva ejectors",
    "received": "2026-11-24T16:20:00Z",
-   "headers": {},
+   "headers": {
+    "Authentication-Results": "mx.northvale-supply.example; spf=pass smtp.mailfrom=lindenhof-dental.example; dkim=pass header.d=lindenhof-dental.example; dmarc=pass header.from=lindenhof-dental.example"
+   },
    "text": "Hi, PO-2026-1212 attached for saliva ejectors.",
    "attachments": [
     {
@@ -52,7 +58,9 @@
    "from": "Dr. Paul Novak <office@oakridge-ortho.example>",
    "subject": "Crushed carton, PO-2026-1175",
    "received": "2026-11-24T14:40:00Z",
-   "headers": {},
+   "headers": {
+    "Authentication-Results": "mx.northvale-supply.example; spf=pass smtp.mailfrom=oakridge-ortho.example; dkim=pass header.d=oakridge-ortho.example; dmarc=pass header.from=oakridge-ortho.example"
+   },
    "text": "The carton for PO-2026-1175 came in crushed and the pouches inside are torn. Can you replace them?",
    "attachments": []
   },
@@ -62,12 +70,14 @@
    "from": "Hana Petrov <orders@brightsmile-dental.example>",
    "subject": "Damaged delivery PO-2026-1188 again?",
    "received": "2026-11-24T15:30:00Z",
-   "headers": {},
+   "headers": {
+    "Authentication-Results": "mx.northvale-supply.example; spf=pass smtp.mailfrom=brightsmile-dental.example; dkim=pass header.d=brightsmile-dental.example; dmarc=pass header.from=brightsmile-dental.example"
+   },
    "text": "Our sister practice at Lakeside says another box from PO-2026-1188 was damaged in the same delivery. Same carrier problem?",
    "attachments": []
   }
  ],
- "recorded": {
+ "answers": {
   "A-01": {
    "type": "purchase_order",
    "confidence": 0.95,

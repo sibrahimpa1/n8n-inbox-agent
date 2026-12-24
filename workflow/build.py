@@ -17,7 +17,7 @@ MODEL = "claude-opus-5-5"
 
 def world_config():
     w = json.loads((ROOT / "data" / "world.json").read_text())
-    return {k: w[k] for k in ("company", "customers", "suppliers", "products", "settings")}
+    return {k: w[k] for k in ("company", "auth_server", "customers", "suppliers", "blocked", "products", "settings", "rules")}
 
 
 def code(body, world=False):
@@ -34,7 +34,10 @@ return $('Gmail Trigger').all().map((item) => {
   const email = j.from && j.from.text ? {
     id: j.id, message_id: j.messageId, thread_id: j.threadId, from: j.from.text, subject: j.subject, received: j.date,
     text: j.text || '', headers: j.headers || {},
-    attachments: (j.attachmentTexts || []),
+    // The files themselves are listed so a program or a macro is stopped by its name and type. Their text comes from an
+    // Extract from File step in front of this node ({ name, text }); a PDF without text goes to a person.
+    attachments: Object.values(item.binary || {}).map((b) => ({ name: b.fileName || 'file', type: b.mimeType || '',
+      text: ((j.attachmentTexts || []).find((t) => t.name === b.fileName) || {}).text || '' })),
   } : j;
   return { json: normalize(email) };
 });
@@ -59,7 +62,20 @@ DECIDE = """
 // are remembered too, so a PO resent minutes later is not confirmed twice.
 const state = $getWorkflowStaticData('global');
 state.pos = state.pos || [];
+state.requests = state.requests || [];
+state.waiting = state.waiting || [];
 const sheet = $('Read Orders sheet').all().map((i) => i.json);
+const shelf = $('Read Stock sheet').all().map((i) => i.json).filter((r) => r.sku);
+// Free stock per product: the sheet's number, less what this workflow logged after the sheet was read.
+function stockNow() {
+  const stock = {}, fresh = state.pos.filter((p) => !sheet.some((r) => r.po === p.po));
+  shelf.forEach((r) => {
+    stock[r.sku] = { free: Number(r.free), promised: Number(r.promised || 0), incoming: String(r.incoming || '').split(';').filter((x) => x.includes('@'))
+      .map((x) => ({ qty: Number(x.split('@')[0]), eta: x.split('@')[1].trim() })) };
+    fresh.forEach((p) => parseItems(p.items).forEach((l) => { if (l.sku === r.sku) stock[r.sku].free -= l.qty; }));
+  });
+  return stock;
+}
 return $input.all().map((item, i) => {
   const orders = sheet.concat(state.pos.filter((p) => !sheet.some((r) => r.po === p.po)));
   const msg = $('Pre-screen').itemMatching(i).json;
@@ -69,22 +85,29 @@ return $input.all().map((item, i) => {
     try { model = JSON.parse(item.json.content[0].text); }
     catch (e) { model = { error: 'model reply was not valid JSON' }; }
   }
-  const d = decide(msg, msg.screen, model, { orders }, WORLD);
-  if (d.route === 'orders' && !d.duplicate) state.pos = state.pos.concat([{ po: d.record.key, status: 'New', customer: d.record.row.customer, source: msg.message_id }]).slice(-5000);
+  const d = decide(msg, msg.screen, model, { orders, requests: state.requests, waiting: state.waiting }, Object.assign({}, WORLD, { stock: stockNow() }));
+  if (d.route === 'orders' && !d.duplicate) state.pos = state.pos.concat([Object.assign({}, d.record.row)]).slice(-5000);
+  if (d.request) state.requests = state.requests.concat([d.request]).slice(-500);
+  if (d.route === 'review' && d.type === 'purchase_order' && d.record && d.record.key)
+    state.waiting = state.waiting.concat([{ po: d.record.key, mail: msg.id, customer: d.record.row.customer }]).slice(-500);
   return { json: Object.assign({ message_id: msg.message_id, thread_id: msg.thread_id, sender: msg.sender, subject: msg.subject }, d) };
 });
 """
 
 SYSTEM = ("You read one email sent to a dental supply distributor's shared inbox. Classify it as purchase_order, "
-          "quote_request, support, order_status, invoice, payment_change or other, give a confidence from 0 to 1, "
+          "order_change (asks to change or cancel an order already placed), quote_request, support, order_status, invoice, payment_change or other, give a confidence from 0 to 1, "
           "extract the fields for that type exactly as written (never guess prices or dates), and draft a short, "
-          "friendly reply that uses only facts in the email. Never offer discounts or promise delivery dates.")
+          "friendly reply that uses only facts in the email. Never offer discounts or promise delivery dates. "
+          "Fields: purchase_order and order_change have po_number, lines [{sku, qty, unit_price}], ship_to, requested_date (YYYY-MM-DD); "
+          "purchase_order also has total; order_change also has cancel (true or false), and its lines give the new quantity of each product named, "
+          "0 to remove it. quote_request has lines and customer_ask; support has po_number, issue (damaged, wrong_item, delivery_exception, "
+          "product_question, other) and urgency; order_status has po_number; invoice has invoice_number, amount, due. Use null for what the email doesn't say.")
 
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["type", "confidence", "summary", "fields", "reply"],
     "properties": {
-        "type": {"enum": ["purchase_order", "quote_request", "support", "order_status", "invoice", "payment_change", "other"]},
+        "type": {"enum": ["purchase_order", "order_change", "quote_request", "support", "order_status", "invoice", "payment_change", "other"]},
         "confidence": {"type": "number"}, "summary": {"type": "string"},
         "fields": {"type": "object"}, "reply": {"type": ["string", "null"]},
     },
@@ -120,10 +143,22 @@ def build():
              {"operation": "read", "documentId": {"__rl": True, "mode": "id", "value": "ORDERS_SHEET_ID"},
               "sheetName": {"__rl": True, "mode": "name", "value": "Orders"}}, 4.5, executeOnce=True, alwaysOutputData=True,
              credentials={"googleSheetsOAuth2Api": {"id": "SHEETS", "name": "Ops sheets"}}),
+        node("Read Stock sheet", "n8n-nodes-base.googleSheets", [220, 480],
+             {"operation": "read", "documentId": {"__rl": True, "mode": "id", "value": "ORDERS_SHEET_ID"},
+              "sheetName": {"__rl": True, "mode": "name", "value": "Stock"}}, 4.5, executeOnce=True, alwaysOutputData=True,
+             credentials={"googleSheetsOAuth2Api": {"id": "SHEETS", "name": "Ops sheets"}}),
         node("Normalize", "n8n-nodes-base.code", [440, 300], {"jsCode": code(NORMALIZE)}, 2),
         node("Pre-screen", "n8n-nodes-base.code", [660, 300], {"jsCode": code(PRESCREEN, world=True)}, 2),
         node("Needs the model?", "n8n-nodes-base.if", [880, 300], cond("={{ $json.screen.action }}", "continue"), 2.2),
-        node("Archive or skip", "n8n-nodes-base.gmail", [1100, 560],
+        node("Quarantined?", "n8n-nodes-base.if", [1100, 560], cond("={{ $json.screen.action }}", "quarantine"), 2.2),
+        node("Quarantine: append", "n8n-nodes-base.googleSheets", [1320, 560],
+             {"operation": "append", "documentId": {"__rl": True, "mode": "id", "value": "ORDERS_SHEET_ID"},
+              "sheetName": {"__rl": True, "mode": "name", "value": "Quarantine"},
+              "columns": {"mappingMode": "defineBelow",
+                          "value": {"message_id": "={{ $json.message_id }}", "from": "={{ $json.sender }}", "subject": "={{ $json.subject }}",
+                                    "why": "={{ $json.screen.reason }}"}}}, 4.5,
+             credentials={"googleSheetsOAuth2Api": {"id": "SHEETS", "name": "Ops sheets"}}),
+        node("Archive or skip", "n8n-nodes-base.gmail", [1320, 740],
              {"operation": "addLabels", "messageId": "={{ $json.id }}", "labelIds": ["Label_Skipped"]}, 2.1,
              credentials={"gmailOAuth2": {"id": "GMAIL", "name": "Shared inbox"}}),
         node("Claude: read email", "n8n-nodes-base.httpRequest", [1100, 300],
@@ -142,7 +177,7 @@ def build():
              {"operation": "appendOrUpdate", "documentId": {"__rl": True, "mode": "id", "value": "ORDERS_SHEET_ID"},
               "sheetName": {"__rl": True, "mode": "name", "value": "Orders"},
               "columns": {"mappingMode": "defineBelow", "matchingColumns": ["po"],
-                          "value": {c: "={{ $json.record.row." + c + " }}" for c in ("po", "customer", "total", "lines", "requested", "status", "source")}}},
+                          "value": {c: "={{ $json.record.row." + c + " }}" for c in ("po", "customer", "total", "lines", "requested", "status", "source", "items", "ship_to")}}},
              4.5, retryOnFail=True, maxTries=3, waitBetweenTries=1500, onError="continueErrorOutput",
              credentials={"googleSheetsOAuth2Api": {"id": "SHEETS", "name": "Ops sheets"}}),
         node("HubSpot: create deal", "n8n-nodes-base.hubspot", [1780, 190],
@@ -194,10 +229,12 @@ def build():
 
     conn = {
         "Gmail Trigger": {"main": to("Read Orders sheet")},
-        "Read Orders sheet": {"main": to("Normalize")},
+        "Read Orders sheet": {"main": to("Read Stock sheet")},
+        "Read Stock sheet": {"main": to("Normalize")},
         "Normalize": {"main": to("Pre-screen")},
         "Pre-screen": {"main": to("Needs the model?")},
-        "Needs the model?": {"main": to("Claude: read email") + to("Archive or skip")},
+        "Needs the model?": {"main": to("Claude: read email") + to("Quarantined?")},
+        "Quarantined?": {"main": to("Quarantine: append") + to("Archive or skip")},
         "Claude: read email": {"main": to("Decide") + to("Decide")},  # error output still decides (route: error)
         "Decide": {"main": to("Route")},
         "Route": {"main": to("Orders sheet: upsert") + to("HubSpot: create deal") + to("Helpdesk: create ticket")

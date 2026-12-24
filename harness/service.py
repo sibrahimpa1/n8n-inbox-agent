@@ -20,6 +20,7 @@ import os
 
 from workflow import library, rules
 
+from .desk import Desk
 from .inbox import InboxDesk
 from .platform import net
 from .platform.access import ApiKeys, RateLimit, WebhookLog, sign
@@ -42,13 +43,17 @@ PERMISSIONS = {
     "draft.approve": ["Agent", "Operator"],
     "draft.approve_lead": ["Operator"],
     "review.resolve": ["Agent", "Operator"],
+    "quarantine.release": ["Operator"],
+    "shift.manage": ["Operator"],
+    "rules.edit": ["Builder", "Operator"],
+    "rules.publish": ["Operator"],
     "suggestions.apply": ["Operator"],
     "watch.run": ["Operator"],
     "export": ["Operator", "Builder"],
     "keys.manage": ["Builder"],
     "webhooks.manage": ["Builder"],
 }
-USERS = {"tom": {"name": "Tom Haller", "role": "Operator"}, "mia": {"name": "Mia Kovač", "role": "Agent"},
+USERS = {"tom": {"name": "Tom Haller", "role": "Operator"}, "mia": {"name": "Mia Kovač", "role": "Agent"}, "ivo": {"name": "Ivo Marin", "role": "Agent"},
          "lena": {"name": "Lena Brandt", "role": "Builder"}, "ana": {"name": "Ana Ilić", "role": "Viewer"},
          "n8n": {"name": "n8n (service account)", "role": "Service"},
          "make": {"name": "Make (service account)", "role": "Service"}, "zapier": {"name": "Zapier (service account)", "role": "Service"}}
@@ -56,10 +61,10 @@ DEFAULT_SETTINGS = {"sales_channel": "#sales", "ap_channel": "#ap-review", "purc
                     "quickbooks_connected": True, "error_alerts": "#automation-alerts",
                     "service_channel": "#customer-service", "ops_channel": "#operations",
                     "confidence_threshold": 0.75, "lead_approval_over": 500, "archive_newsletters": True,
-                    "undo_seconds": 30, "sla_minutes": 60, "cluster_min": 3, "cluster_hours": 24,
+                    "undo_seconds": 30, "claim_minutes": 30, "sla_minutes": 60, "cluster_min": 3, "cluster_hours": 24,
                     "webhook_tolerance_seconds": 300, "rate_per_minute": 120, "inbox_secret": "demo-inbox-secret"}
 DEMO_SECRET = DEFAULT_SETTINGS["inbox_secret"]
-LIMITS = {"max_attempts": (1, 10), "lead_approval_over": (0, 100000), "undo_seconds": (0, 300), "sla_minutes": (5, 1440),
+LIMITS = {"max_attempts": (1, 10), "lead_approval_over": (0, 100000), "undo_seconds": (0, 300), "claim_minutes": (5, 240), "sla_minutes": (5, 1440),
           "cluster_min": (2, 10), "cluster_hours": (1, 168), "webhook_tolerance_seconds": (30, 3600), "rate_per_minute": (10, 10000)}
 RANGES = {"confidence_threshold": (0.5, 0.99)}
 FLAGS = ("quickbooks_connected", "archive_newsletters")
@@ -138,7 +143,7 @@ class LiveOutbound(Outbound):
         return {"name": self.name, "mode": "live", "configured": True, "calls": len(self.calls)}
 
 
-class Service(InboxDesk):
+class Service(InboxDesk, Desk):
     def __init__(self, store=None, token=None, allow_user_header=True):
         self.s = store or Store()
         self.audit = Audit(self.s)
@@ -157,6 +162,7 @@ class Service(InboxDesk):
         self.allow_user_header = allow_user_header
         self.jobs.on_dead = self._on_dead
         self._inbox_init()
+        self._desk_init()
 
         @self.jobs.handler("flow.run")
         def run(p, job):
@@ -455,7 +461,7 @@ class Service(InboxDesk):
         return {"runs": [self._run_row(r) for r in self.s.list("runs")], "jobs": self.jobs.list(limit=400), "job_counts": self.jobs.counts(),
                 "audit": self.audit.entries(limit=400), "audit_ok": self.audit.verify(), "integrations": self.integrations(),
                 "roles": self.roles.matrix(), "users": self.roles.users, "settings": self.settings(), "limits": {**LIMITS, **RANGES},
-                "mail": mail, "suggestions": self.suggestions("tom"), "clusters": self.complaint_clusters(),
+                "mail": mail, "suggestions": self.suggestions("tom"), "clusters": self.complaint_clusters(), "orders": self._orders(), "stock": self._stock(), "rules": self.rules(),
                 "batches": [{k: v for k, v in b.items() if not k.startswith("_")} | {"status": b["_status"]} for b in self.s.list("batches")],
                 "customers": [{k: v for k, v in c.items() if not k.startswith("_")} for c in self.s.list("customers")],
                 "slack": self.adapters["slack"].sent, "deliveries": self.adapters["webhooks"].log, "webhook_log": self.hooks.recent(60),
@@ -501,7 +507,7 @@ def signed(svc, email, at=None, secret=None, event=None):
 
 
 def _inbox_day(svc, clock, set_clock, tick):
-    """Monday 24 November at orders@: the morning's mail and an afternoon with a new practice and more damaged boxes."""
+    """Tuesday 24 November at orders@: the morning's mail and an afternoon with a new practice and more damaged boxes."""
     from .inbox import RETRY_E24, load, ts
 
     morning, afternoon = load("emails.json"), load("afternoon.json")["emails"]
@@ -588,7 +594,7 @@ def _inbox_day(svc, clock, set_clock, tick):
 
 
 def demo_run(path=":memory:"):
-    """Monday's mail through the inbox service, then a morning of library runs from n8n, Make and
+    """Tuesday's mail through the inbox service, then a morning of library runs from n8n, Make and
     Zapier: duplicates absorbed, a HubSpot rate limit that recovers, an expired QuickBooks token that
     parks a bill in the error queue until the operator reconnects it, a viewer refused, and a report
     whose invented percentage is caught."""
@@ -623,4 +629,33 @@ def demo_run(path=":memory:"):
             svc.error_action("tom", j["id"], "retry")
     tick(60)
     svc.jobs.run_due()
+    return svc
+
+
+def demo_wednesday(svc=None):
+    """Wednesday morning on top of the day before: order changes, senders that don't add up and files nobody should open.
+    Everything still waits for a person when it ends, at 10:15."""
+    from .inbox import load, ts
+
+    svc = svc or demo_run()
+    clock = [svc.s.clock()]
+    svc.s.clock = svc.limits.clock = lambda: clock[0]
+    # The first half hour goes to what Tuesday left: replies, questions and one short order. Oakridge's price stays open.
+    p = svc.bulk_preview("mia")
+    svc.bulk_approve("mia", p["token"])
+    for r in svc.list_mail("tom", state="awaiting approval", limit=100)["items"]:
+        svc.approve("tom", r["id"], expect=r["version"])
+    svc.settle("tom", "E-18", svc.settle_preview("tom", "E-18")["token"])
+    for mid in ("E-16", "E-17"):
+        svc.ask("ivo", mid, expect=svc.mail_version(mid))
+    clock[0] += 120
+    svc.jobs.run_due()
+    for n, e in enumerate(load("wednesday.json")["emails"]):
+        clock[0] = max(clock[0], ts(e["received"]) + 60)
+        svc.inbox_webhook(*signed(svc, e, event=f"wed-{n}"))
+        svc.jobs.run_due()
+    clock[0] = max(clock[0], ts(svc.base_world["now"]))
+    svc.schedule()
+    svc.jobs.run_due()
+    svc.demo_clock = clock
     return svc

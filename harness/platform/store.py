@@ -135,6 +135,9 @@ class Store:
                             (json.dumps(data), status, now, collection, id))
             return row["version"] + 1
 
+    def delete(self, collection, id):
+        self.x("DELETE FROM records WHERE collection=? AND id=?", (collection, id))
+
     def get(self, collection, id):
         row = self.x("SELECT * FROM records WHERE collection=? AND id=?", (collection, id)).fetchone()
         return None if row is None else dict(json.loads(row["data"]), _status=row["status"], _version=row["version"])

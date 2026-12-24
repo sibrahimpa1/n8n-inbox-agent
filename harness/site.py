@@ -47,7 +47,7 @@ def payload():
     ev["service"] = sv
     aft = load("afternoon.json")
     emails = sorted(load("emails.json") + aft["emails"], key=lambda e: (e["received"], e["id"]))
-    recorded = dict(load("model_replies.json"), **aft["recorded"])
+    recorded = dict(load("model_replies.json"), **aft["answers"])
     return {
         "world": load("world.json"), "emails": emails, "recorded": recorded, "morning": [e["id"] for e in load("emails.json")],
         "retry": {"E-24": retry},

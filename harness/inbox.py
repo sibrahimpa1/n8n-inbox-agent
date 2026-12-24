@@ -140,7 +140,8 @@ class InboxDesk:
             for row in w["orders_sheet"]:
                 self.s.put("orders", row["po"], row, status=row["status"])
         rec = dict(load("model_replies.json"))
-        rec.update(load("afternoon.json")["recorded"])
+        rec.update(load("afternoon.json")["answers"])
+        rec.update(load("wednesday.json")["answers"])
         self.adapters.setdefault("claude", None)
         self.adapters["claude"] = Sample(rec)
 
@@ -163,10 +164,12 @@ class InboxDesk:
     # ---------- the world core.js decides against ----------
     def _world(self, extra_customer=None):
         w = copy.deepcopy(self.base_world)
-        w["customers"] = {c["domain"]: {k: c[k] for k in ("name", "hubspot_id", "terms") if k in c} for c in self.s.list("customers", status="active", limit=10000)}
+        w["customers"] = {c["domain"]: {k: c[k] for k in ("name", "hubspot_id", "terms", "priority") if k in c} for c in self.s.list("customers", status="active", limit=10000)}
         if extra_customer:
             w["customers"][extra_customer["domain"]] = {"name": extra_customer["name"], "hubspot_id": "new", "terms": "Net 30"}
         w["settings"].update({k: self.s.setting(k) for k in ("confidence_threshold", "lead_approval_over", "archive_newsletters")})
+        w["blocked"] = [b["domain"] for b in self.s.list("blocked", status="on", limit=100000)]
+        w["rules"] = self.rules()
         return w
 
     def _orders(self):
@@ -230,11 +233,21 @@ class InboxDesk:
                 self.s.put("seen", e["message_id"], {"id": e["message_id"], "mail": mid}, status="seen")
         if screen["action"] != "continue":
             m = core("screen", email=e, seen=[], world=world)["msg"]
+            if screen["action"] == "quarantine":  # the model never reads it; nothing leaves but a line in the sheet
+                self.adapters["sheets"].call("row.append", key=f"{mid}:quarantine", sheet="Quarantine")
+                self.audit.record("system", "quarantine.held", f"mail:{mid}", {"why": screen["reason"]}, role="Service")
+                return self._save_mail(e, m, {"route": "quarantine", "issues": [], "flags": [x["text"] for x in screen["trust"]["reasons"]], "draft": None, "trust": screen["trust"]})
             route = "archived" if screen["action"] == "archive" else "skipped"
             return self._save_mail(e, m, {"route": route, "issues": [], "flags": [screen["reason"]], "draft": None})
         model = self.adapters["claude"].call("messages", key=f"{mid}:read", email=mid)
-        out = core("decide", email=e, model=model, orders=self._orders(), world=world)
-        d, m = out["decision"], out["msg"]
+        for _ in range(5):
+            out = self._decide(e, model)
+            d, m = out["decision"], out["msg"]
+            if d["route"] != "orders" or d.get("duplicate") or self._reserve(mid, d.get("items")):
+                break  # otherwise another order took the last units while this one was being read: decide again
+        else:
+            raise ConnectionError("stock keeps changing")
+        d["reading"], d["trust"] = model, screen.get("trust")
         self._effects(mid, e, d)
         return self._save_mail(e, m, d)
 
@@ -259,6 +272,7 @@ class InboxDesk:
                "subject": e["subject"], "received": e["received"], "text": m.get("text", ""), "redacted": m.get("redacted", []),
                "type": d.get("type"), "confidence": d.get("confidence"), "summary": d.get("summary"), "route": d["route"],
                "issues": d.get("issues", []), "flags": d.get("flags", []), "record": d.get("record"), "lookup": d.get("lookup"),
+               **{k: d.get(k) for k in ("reading", "trust", "plan", "request", "includes", "question", "waits_on", "items", "amount", "assign", "first", "lead", "approver", "rules", "trial")},
                "duplicate": bool(d.get("duplicate")), "processed_at": now, "resolved": None, "approvals": 0}
         if d.get("draft"):
             rec["draft"] = dict(d["draft"], created_at=now, facts=[d["draft"]["text"]], original=d["draft"]["text"], warning=None)
@@ -330,6 +344,10 @@ class InboxDesk:
         d["version"], d["status"] = r["_version"], r["_status"]
         if d.get("draft"):
             d["draft"] = {k: v for k, v in d["draft"].items() if k != "facts"}
+        if d.get("settled"):
+            d["settled"] = {k: v for k, v in d["settled"].items() if k != "undo"}
+        c = self._holder(r["id"])
+        d["claim"] = {"by": c["by"], "until": c["until"]} if c else None
         return d
 
     def mail_detail(self, who, mid):
@@ -359,6 +377,7 @@ class InboxDesk:
         if not r.get("draft") or r["draft"]["state"] != "awaiting approval":
             raise Conflict("only a draft waiting for approval can be edited")
         self._may_approve(who, r)
+        self._free(who, mid)
         why = core("check", text=text, facts=r["draft"]["facts"])["reason"]
         if why and any(w in why for w in ("discount", "guarantee", "delivery")):
             self.audit.record(who, "draft.edit_refused", f"mail:{mid}", {"why": why}, role=self._role(who))
@@ -376,6 +395,7 @@ class InboxDesk:
         if not r.get("draft") or r["draft"]["state"] != "awaiting approval":
             raise Conflict(f"{mid} has no draft waiting for approval")
         self._may_approve(who, r)
+        self._free(who, mid)
         r["approvals"] += 1
         undo = int(self.s.setting("undo_seconds"))
         with self.s.tx():  # two people approving at once: one version wins, and only one send is queued
@@ -398,7 +418,10 @@ class InboxDesk:
             if not self.jobs.cancel(d["send_job"], who):
                 raise Conflict(f"{mid} is already on its way out")
             d.update(state="awaiting approval", undone_by=who, send_job=None, undo_until=None)
-            v = self._put_mail(r, status="awaiting")
+            closed = (r.get("resolved") or {}).get("outcome") in ("settled", "asked")
+            if closed:  # the reply had closed a review: that opens again too
+                self._reopen(who, r)
+            v = self._put_mail(r, status="review" if closed else "awaiting")
             self.audit.record(who, "draft.undone", f"mail:{mid}", {}, role=self._role(who))
         return {"mail": mid, "version": v}
 
@@ -407,6 +430,7 @@ class InboxDesk:
         if not r.get("draft") or r["draft"]["state"] != "awaiting approval":
             raise Conflict(f"{mid} has no draft waiting for approval")
         self._may_approve(who, r)
+        self._free(who, mid)
         r["draft"]["state"] = "discarded"
         with self.s.tx():
             v = self._put_mail(r, status="discarded")
@@ -417,6 +441,8 @@ class InboxDesk:
         r = self._mail(mid)
         if r["draft"]["state"] != "approved" or r["approvals"] != n:
             raise Permanent("approval was undone")
+        if r.get("settled"):  # the sheet follows once the undo window is over
+            self.adapters["sheets"].call("row.upsert", key=f"{mid}:settled:{n}", sheet="Orders", po=r["settled"]["undo"]["po"])
         ref = self.adapters["gmail"].call("draft.send", key=f"{mid}:send:{n}", draft=r["draft"].get("ref"))["ref"]
         r["draft"].update(state="sent", sent_at=self.s.clock(), sent_ref=ref)
         with self.s.tx():
@@ -435,6 +461,8 @@ class InboxDesk:
             d = r["draft"]
             if d["approver"] == "lead" and not lead:
                 skip.append({"id": r["id"], "why": "waits for the operations lead"})
+            elif self._holder(r["id"]) and self._holder(r["id"])["by"] != who:
+                skip.append({"id": r["id"], "why": self.roles.user(self._holder(r["id"])["by"])["name"] + " has it open"})
             elif d.get("warning"):
                 skip.append({"id": r["id"], "why": "edited text " + d["warning"] + "; approve it on its own"})
             elif any("imitates" in f for f in r["flags"]):
@@ -476,11 +504,14 @@ class InboxDesk:
     def resolve(self, who, mid, outcome, note="", expect=None):
         r = self._expect_mail(mid, expect)
         self._need(who, "review.resolve", f"mail:{mid}")
-        if r["route"] not in ("review", "error") or r.get("resolved"):
+        self._free(who, mid)
+        if r["route"] not in ("review", "error", "quarantine") or r.get("resolved"):
             raise Conflict(f"{mid} is not waiting in the review queue")
         if outcome not in OUTCOMES:
             raise ValueError(f"outcome is one of {list(OUTCOMES)}")
-        if outcome == "accepted" and any(i in SECURITY for i in r["issues"]):
+        if r["route"] == "quarantine" and outcome not in ("blocked", "not_for_us"):
+            raise ValueError("a held email is kept out here; to work on it, let it in first")
+        if outcome == "accepted" and any(i.startswith(SECURITY) for i in r["issues"]):
             raise ValueError("a possible spoof or a payment-detail change can't be accepted; block it or handle it by phone")
         note = str(note or "")[:1000]
         r["resolved"] = {"by": who, "outcome": outcome, "note": note, "at": self.s.clock()}
@@ -528,7 +559,7 @@ class InboxDesk:
             if r["domain"] != s["domain"] or r["route"] in ("skipped", "archived", "error"):
                 continue
             e = {k: v for k, v in self.s.get("emails", r["id"]).items() if not k.startswith("_")}
-            model = self.adapters["claude"].recorded.get(r["id"])
+            model = r.get("reading")
             b = core("decide", email=e, model=model, orders=[], world=before)["decision"]
             a = core("decide", email=e, model=model, orders=[], world=after)["decision"]
             changes.append({"mail": r["id"], "subject": r["subject"], "before": b["route"], "after": a["route"],

@@ -311,9 +311,9 @@ def test_a_resent_po_keeps_the_status_of_a_shipped_order():
 
 
 def test_an_order_without_prices_is_still_valued_for_approval():
-    m = {"type": "purchase_order", "confidence": 0.9, "reply": None, "fields": {"po_number": "PO-2026-1300", "total": None, "lines": [{"sku": "CMP-A2-4G", "qty": 400, "unit_price": None}]}}
+    m = {"type": "purchase_order", "confidence": 0.9, "reply": None, "fields": {"po_number": "PO-2026-1300", "total": None, "lines": [{"sku": "CMP-A2-4G", "qty": 20, "unit_price": None}]}}
     d = decide("E-01", m)
-    assert d["record"]["row"]["total"] == 11160 and d["draft"]["approver"] == "lead"
+    assert d["record"]["row"]["total"] == 558 and d["draft"]["approver"] == "lead"
 
 
 @pytest.mark.parametrize("change", [{"confidence": None}, {"confidence": "high"}, {"type": "Purchase Order"}, {"type": "delete_all"}])
